@@ -1,17 +1,45 @@
-# NOVA OS — Operating System
+# NOVA OS
 
-NOVA OS is a custom x86_64 operating-system project. This repository establishes the early freestanding kernel entry path and boot diagnostics.
+NOVA OS is an independent operating-system research project. The current development target is a 64-bit x86_64 kernel loaded by Limine, with a framebuffer console and interactive early-boot shell.
 
-## Current milestone
-- x86_64 ELF kernel and Limine boot protocol
-- Framebuffer banner and COM1 serial diagnostics
-- Safe halt loop
-- Makefile, linker script, and CI compile/link checks
+## v0.3 development foundation
+
+- x86_64 ELF kernel with a private 64 KiB stack
+- Hybrid BIOS/UEFI ISO build path using a pinned Limine release
+- Framebuffer status display and text output (24-bit/32-bit RGB)
+- Polling PS/2 keyboard input and COM1 serial input/output
+- CPUID vendor/model and selected feature report
+- Limine physical-memory-map discovery and RAM summary
+- Shell: `help`, `cpu`, `memory`, `vm`, `arch`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`
+
+This is still an early kernel foundation. A scheduler, user mode, filesystem, network stack, active firewall, application loaders, device ecosystem, compositor and full desktop are not implemented yet. Do not use it for sensitive data or production workloads.
 
 ## Build prerequisites
-Install `make`, an `x86_64-elf-gcc` cross compiler and matching binutils, QEMU, and `xorriso`. Place Limine BIOS/UEFI files and its utility under `vendor/limine/` as documented in `docs/ROADMAP.md`.
 
-Run `make kernel` to compile and link the kernel. Run `make` to attempt ISO creation and `make run` to launch QEMU. The ISO and QEMU boot are not yet verified; do not treat this as a bootable release.
+Install `make`, GCC or an `x86_64-elf-gcc` cross compiler, matching binutils, `curl`, `tar`, `xorriso` and QEMU. Limine's pinned binary archive is downloaded by the Makefile into the ignored `vendor/` and `build/` directories.
 
-## Roadmap
-See `docs/ROADMAP.md` and `docs/MILESTONE-01.md`. The scheduler, memory manager, filesystem, network stack, user mode, and desktop are future milestones. Test in an emulator before considering physical hardware.
+```sh
+make ARCH=x86_64 kernel
+make ARCH=x86_64
+make run
+```
+
+For a cross compiler:
+
+```sh
+make CROSS=x86_64-elf- kernel
+```
+
+`make run` opens a QEMU window; use the VM keyboard to enter shell commands. QEMU's serial console is connected to stdio. `make debug` starts QEMU paused with a GDB server at `localhost:1234`.
+
+## VirtualBox
+
+See [docs/VIRTUALBOX.md](docs/VIRTUALBOX.md). The ISO contains BIOS and UEFI boot assets. Use an x86_64 guest; nested virtualization is not required for NOVA to run as a guest.
+
+## CPU and foreign application support
+
+The only enabled kernel build is currently x86_64. AArch64, RISC-V 64 and LoongArch 64 are future architecture ports. Linux, Windows and macOS applications are not natively executable yet; they require executable loaders and ABI/API compatibility layers, or a suitable separate VM/emulator. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+## Security status
+
+The `sec audit` command reports CPU capabilities and missing protections honestly. The kernel currently lacks user/kernel isolation, an active firewall, signed package management and a verified secure-boot chain. See [docs/SECURITY-ROADMAP.md](docs/SECURITY-ROADMAP.md).

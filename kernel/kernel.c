@@ -1,6 +1,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "limine.h"
+#include "nova/cpu.h"
+#include "nova/graphics.h"
+#include "nova/keyboard.h"
+#include "nova/serial.h"
+#include "nova/sha256.h"
 
 LIMINE_REQUESTS_START_MARKER
 static volatile uint64_t limine_requests_start[] = {
@@ -9,119 +14,323 @@ static volatile uint64_t limine_requests_start[] = {
 
 LIMINE_BASE_REVISION(3);
 
-static volatile uint64_t limine_requests_end[] LIMINE_REQUESTS_END_MARKER = {
-    0xadc0e0531bb10d03, 0x9572709f31764c62
-};
-
 static volatile struct limine_framebuffer_request framebuffer_request LIMINE_REQUEST = {
     .id = { LIMINE_FRAMEBUFFER_REQUEST_ID },
     .revision = 0,
     .response = NULL
 };
 
+static volatile struct limine_memmap_request memory_map_request LIMINE_REQUEST = {
+    .id = { LIMINE_MEMMAP_REQUEST_ID },
+    .revision = 0,
+    .response = NULL
+};
+
+static volatile uint64_t limine_requests_end[] LIMINE_REQUESTS_END_MARKER = {
+    0xadc0e0531bb10d03, 0x9572709f31764c62
+};
+
+static struct nova_cpu_info cpu_info;
+static char input_line[128];
+static size_t input_length;
+static uint8_t swallow_line_feed;
+
 static inline void outb(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
 }
 
-static inline uint8_t inb(uint16_t port) {
-    uint8_t value;
-    __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
+static void console_putc(char c) {
+    if (c == '\n') {
+        nova_serial_putc('\r');
+        nova_serial_putc('\n');
+    } else {
+        nova_serial_putc(c);
+    }
+    nova_gfx_putc(c);
 }
 
-static void serial_init(void) {
-    outb(0x3F9, 0x00);
-    outb(0x3FB, 0x80);
-    outb(0x3F8, 0x01);
-    outb(0x3F9, 0x00);
-    outb(0x3FB, 0x03);
-    outb(0x3FA, 0xC7);
-    outb(0x3FC, 0x0B);
+static void console_write(const char *text) {
+    if (text == NULL) return;
+    while (*text != '\0') console_putc(*text++);
 }
 
-static void serial_putc(char c) {
-    for (uint32_t tries = 0; tries < 100000u; ++tries) {
-        if ((inb(0x3FD) & 0x20u) != 0) {
-            outb(0x3F8, (uint8_t)c);
-            return;
+static void console_prompt(void) { console_write("NOVA> "); }
+
+static int text_equal(const char *left, const char *right) {
+    while (*left != '\0' && *right != '\0') {
+        char a = *left++;
+        char b = *right++;
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return 0;
+    }
+    return *left == '\0' && *right == '\0';
+}
+
+static char *skip_spaces(char *text) {
+    while (*text == ' ' || *text == '\t') ++text;
+    return text;
+}
+
+static void print_unsigned(uint64_t value) {
+    char buffer[24];
+    size_t count = 0;
+    if (value == 0) { console_putc('0'); return; }
+    while (value != 0 && count < sizeof(buffer)) {
+        buffer[count++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    }
+    while (count > 0) console_putc(buffer[--count]);
+}
+
+static void print_hex_byte(uint8_t value) {
+    static const char digits[] = "0123456789abcdef";
+    console_putc(digits[(value >> 4) & 0x0fu]);
+    console_putc(digits[value & 0x0fu]);
+}
+
+static void print_memory_summary(void) {
+    struct limine_memmap_response *map = memory_map_request.response;
+    if (map == NULL || map->entries == NULL) {
+        console_write("Memory map: unavailable from bootloader.\n");
+        return;
+    }
+
+    uint64_t usable_bytes = 0;
+    uint64_t highest_address = 0;
+    uint64_t usable_regions = 0;
+    for (uint64_t i = 0; i < map->entry_count; ++i) {
+        const struct limine_memmap_entry *entry = map->entries[i];
+        if (entry == NULL) continue;
+        if (entry->type == LIMINE_MEMMAP_USABLE) {
+            if (usable_bytes <= UINT64_MAX - entry->length)
+                usable_bytes += entry->length;
+            ++usable_regions;
         }
+        if (entry->base <= UINT64_MAX - entry->length &&
+            entry->base + entry->length > highest_address)
+            highest_address = entry->base + entry->length;
     }
+    console_write("Usable RAM reported: ");
+    print_unsigned(usable_bytes / (1024u * 1024u));
+    console_write(" MiB across ");
+    print_unsigned(usable_regions);
+    console_write(" regions.\nHighest described physical address: 0x");
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        const uint8_t digit = (uint8_t)((highest_address >> (uint32_t)shift) & 0x0fu);
+        static const char hex[] = "0123456789abcdef";
+        console_putc(hex[digit]);
+    }
+    console_write(".\n");
 }
 
-static void serial_write(const char *text) {
-    while (*text != '\0') {
-        if (*text == '\n') serial_putc('\r');
-        serial_putc(*text++);
-    }
+static void print_cpu(void) {
+    console_write("CPU vendor: ");
+    console_write(cpu_info.vendor);
+    console_write("\nCPU model: ");
+    console_write(cpu_info.brand);
+    console_write("\nFeatures detected: ");
+    if (cpu_info.has_sse2) console_write("SSE2 ");
+    if (cpu_info.has_avx) console_write("AVX-capable ");
+    if (cpu_info.has_nx) console_write("NX ");
+    if (cpu_info.has_smep) console_write("SMEP ");
+    if (cpu_info.has_smap) console_write("SMAP ");
+    if (cpu_info.has_aes) console_write("AES ");
+    if (cpu_info.has_vmx) console_write("VT-x ");
+    if (cpu_info.has_svm) console_write("AMD-V ");
+    console_write("\n");
+    console_write(cpu_info.hypervisor_present ?
+        "Hypervisor CPUID bit: present (virtual machine likely).\n" :
+        "Hypervisor CPUID bit: not exposed.\n");
+    console_write("Feature flags are reported, not necessarily enabled by this kernel.\n");
 }
 
-static void halt_forever(void) {
+static void security_audit(void) {
+    console_write("NOVA EARLY-BOOT SECURITY AUDIT\n");
+    console_write("CPU NX capability: "); console_write(cpu_info.has_nx ? "available" : "not reported"); console_write("\n");
+    console_write("CPU SMEP capability: "); console_write(cpu_info.has_smep ? "available" : "not reported"); console_write("\n");
+    console_write("CPU SMAP capability: "); console_write(cpu_info.has_smap ? "available" : "not reported"); console_write("\n");
+    console_write("SHA-256 integrity hashing: available in shell.\n");
+    console_write("Kernel/user isolation: NOT IMPLEMENTED (kernel currently ring 0 only).\n");
+    console_write("ASLR and process sandboxing: NOT IMPLEMENTED.\n");
+    console_write("Network firewall: NOT ACTIVE (no network stack or NIC driver yet).\n");
+    console_write("Secure-boot verification: not measured by this kernel.\n");
+    console_write("CPU flags are capabilities only; page protections are not yet enabled.\n");
+}
+
+static void print_help(void) {
+    console_write("Available commands:\n");
+    console_write("  help             Show this help\n");
+    console_write("  about, version   NOVA OS build information\n");
+    console_write("  cpu              Processor model and feature report\n");
+    console_write("  memory           Bootloader memory-map summary\n");
+    console_write("  vm               Virtual-machine capability report\n");
+    console_write("  arch             Supported architecture status\n");
+    console_write("  compat           Windows/Linux/macOS compatibility status\n");
+    console_write("  sec audit        Early-boot defensive security audit\n");
+    console_write("  sec tools        List implemented and planned security tools\n");
+    console_write("  sha256 TEXT      SHA-256 digest of text (max 128 bytes)\n");
+    console_write("  netcheck         Network readiness report\n");
+    console_write("  firewall         Firewall readiness report\n");
+    console_write("  clear            Clear the display\n");
+    console_write("  reboot, halt     Restart or stop the machine\n");
+}
+
+static void print_vm_report(void) {
+    console_write("Virtual machine report:\n");
+    console_write("Guest architecture: x86_64 (64-bit).\n");
+    console_write("Boot protocol: Limine; hybrid BIOS/UEFI ISO target.\n");
+    console_write("Hypervisor CPUID: ");
+    console_write(cpu_info.hypervisor_present ? "detected\n" : "not exposed\n");
+    console_write("This kernel does not require nested virtualization to run as a guest.\n");
+    console_write("Nested VT-x/AMD-V is only needed to host another hypervisor inside NOVA.\n");
+}
+
+static void print_compatibility(void) {
+    console_write("Application compatibility status:\n");
+    console_write("Linux ELF user applications: not yet supported (no ELF loader/syscall ABI).\n");
+    console_write("Windows PE/Win32 applications: not yet supported (no PE loader/Win32 layer).\n");
+    console_write("Apple Mach-O applications: not supported by this kernel.\n");
+    console_write("Future route: native ABI layers where practical, plus isolated VMs/emulation.\n");
+    console_write("A file extension alone cannot make a foreign binary executable.\n");
+}
+
+static void print_security_tools(void) {
+    console_write("Defensive terminal tools:\n");
+    console_write("  sec audit     Report CPU security capabilities and missing protections\n");
+    console_write("  sha256 TEXT   Calculate a SHA-256 digest for integrity checking\n");
+    console_write("  netcheck      Report network subsystem readiness\n");
+    console_write("  firewall      Report firewall subsystem readiness\n");
+    console_write("Planned after drivers/user mode: signed package checks, file scanning,\n");
+    console_write("process isolation, firewall rules, packet diagnostics and log review.\n");
+    console_write("No network scanner or packet tool is claimed operational yet.\n");
+}
+
+static void hash_text(const char *text) {
+    uint8_t digest[32];
+    size_t length = 0;
+    while (text[length] != '\0' && length < 128u) ++length;
+    nova_sha256((const uint8_t *)text, length, digest);
+    console_write("SHA-256: ");
+    for (size_t i = 0; i < sizeof(digest); ++i) print_hex_byte(digest[i]);
+    console_write("\n");
+}
+
+static void stop_machine(void) {
+    console_write("NOVA OS halted. It is safe to close the VM.\n");
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
-static void put_pixel(struct limine_framebuffer *fb, uint64_t x, uint64_t y,
-                      uint32_t rgb) {
-    if (fb == NULL || fb->address == NULL || x >= fb->width || y >= fb->height ||
-        fb->bpp != 32) return;
-    volatile uint32_t *pixel = (volatile uint32_t *)
-        ((uintptr_t) fb->address + y * fb->pitch + x * 4);
-    *pixel = rgb;
+static void reboot_machine(void) {
+    console_write("Requesting a hardware reset...\n");
+    for (uint32_t i = 0; i < 100000u; ++i) __asm__ volatile ("pause");
+    outb(0x64, 0xfe);
+    stop_machine();
 }
 
-static const uint8_t glyph_N[7] = {17,25,21,19,17,17,17};
-static const uint8_t glyph_O[7] = {14,17,17,17,17,17,14};
-static const uint8_t glyph_V[7] = {17,17,17,17,17,10,4};
-static const uint8_t glyph_A[7] = {14,17,17,31,17,17,17};
-static const uint8_t glyph_S[7] = {15,16,16,14,1,1,30};
-static const uint8_t glyph_space[7] = {0,0,0,0,0,0,0};
-static const uint8_t glyph_star[7] = {0,4,21,14,21,4,0};
+static void execute_command(char *line) {
+    char *command = skip_spaces(line);
+    if (*command == '\0') return;
+    char *arguments = command;
+    while (*arguments != '\0' && *arguments != ' ' && *arguments != '\t') ++arguments;
+    if (*arguments != '\0') *arguments++ = '\0';
+    arguments = skip_spaces(arguments);
 
-static void draw_char(struct limine_framebuffer *fb, uint64_t x, uint64_t y,
-                      const uint8_t glyph[7], uint32_t color, uint32_t scale) {
-    for (uint64_t row = 0; row < 7; ++row) {
-        for (uint64_t col = 0; col < 5; ++col) {
-            if ((glyph[row] & (1u << (4u - (unsigned) col))) == 0) continue;
-            for (uint32_t sy = 0; sy < scale; ++sy)
-                for (uint32_t sx = 0; sx < scale; ++sx)
-                    put_pixel(fb, x + col * scale + sx, y + row * scale + sy, color);
+    if (text_equal(command, "HELP")) print_help();
+    else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
+        console_write("NOVA OS 0.3-dev - x86_64 interactive kernel foundation\n");
+        console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
+    } else if (text_equal(command, "CPU")) print_cpu();
+    else if (text_equal(command, "MEMORY")) print_memory_summary();
+    else if (text_equal(command, "VM")) print_vm_report();
+    else if (text_equal(command, "ARCH")) {
+        console_write("Built target: x86_64 only.\n");
+        console_write("AArch64, RISC-V 64 and LoongArch 64 are future ports, not enabled builds.\n");
+    } else if (text_equal(command, "COMPAT")) print_compatibility();
+    else if (text_equal(command, "SEC") || text_equal(command, "SECURITY")) {
+        if (text_equal(arguments, "AUDIT")) security_audit();
+        else if (text_equal(arguments, "TOOLS")) print_security_tools();
+        else { console_write("Usage: sec audit | sec tools\n"); }
+    } else if (text_equal(command, "AUDIT")) security_audit();
+    else if (text_equal(command, "SHA256")) {
+        if (*arguments == '\0') console_write("Usage: sha256 TEXT\n");
+        else hash_text(arguments);
+    } else if (text_equal(command, "NETCHECK")) {
+        console_write("Network status: unavailable. NIC drivers and network stack are not implemented.\n");
+    } else if (text_equal(command, "FIREWALL")) {
+        console_write("Firewall status: inactive. No network stack exists yet, so no traffic is filtered.\n");
+    } else if (text_equal(command, "CLEAR")) {
+        nova_gfx_clear();
+        nova_serial_write("\033[2J\033[H");
+        console_write("NOVA OS console cleared. Type HELP for commands.\n");
+    } else if (text_equal(command, "ECHO")) {
+        console_write(arguments); console_write("\n");
+    } else if (text_equal(command, "REBOOT")) reboot_machine();
+    else if (text_equal(command, "HALT") || text_equal(command, "SHUTDOWN")) stop_machine();
+    else {
+        console_write("Unknown command. Type HELP.\n");
+    }
+}
+
+static void accept_input_char(char c) {
+    if (c == '\r') {
+        swallow_line_feed = 1;
+        console_write("\n");
+        input_line[input_length] = '\0';
+        execute_command(input_line);
+        input_length = 0;
+        console_prompt();
+        return;
+    }
+    if (c == '\n') {
+        if (swallow_line_feed) { swallow_line_feed = 0; return; }
+        console_write("\n");
+        input_line[input_length] = '\0';
+        execute_command(input_line);
+        input_length = 0;
+        console_prompt();
+        return;
+    }
+    swallow_line_feed = 0;
+    if (c == '\b' || c == 0x7f) {
+        if (input_length > 0) {
+            --input_length;
+            console_putc('\b');
+            nova_serial_putc(' ');
+            nova_serial_putc('\b');
         }
+        return;
     }
-}
-
-static void draw_banner(struct limine_framebuffer *fb) {
-    const uint8_t *banner[] = {glyph_N, glyph_O, glyph_V, glyph_A, glyph_space,
-                               glyph_S, glyph_O, glyph_space, glyph_star};
-    const uint64_t count = sizeof(banner) / sizeof(banner[0]);
-    uint64_t x = 48;
-    const uint64_t y = 48;
-    const uint32_t scale = 6;
-    for (uint64_t i = 0; i < count; ++i) {
-        draw_char(fb, x, y, banner[i], 0x00d7f7ff, scale);
-        x += 6 * scale;
+    if ((unsigned char)c >= 32u && (unsigned char)c <= 126u && input_length < sizeof(input_line) - 1u) {
+        input_line[input_length++] = c;
+        console_putc(c);
     }
-    for (uint64_t px = 48; px < 48 + 420; ++px)
-        for (uint64_t py = 112; py < 116; ++py)
-            put_pixel(fb, px, py, 0x006b8cff);
-    for (uint64_t px = 48; px < 48 + 12; ++px)
-        for (uint64_t py = 144; py < 156; ++py)
-            put_pixel(fb, px, py, 0x0044dd88);
 }
 
 void kernel_main(void) {
-    serial_init();
-    serial_write("NOVA OS: kernel entered\n");
-    struct limine_framebuffer_response *response = framebuffer_request.response;
-    if (response != NULL && response->framebuffer_count > 0 &&
-        response->framebuffers != NULL && response->framebuffers[0] != NULL) {
-        struct limine_framebuffer *fb = response->framebuffers[0];
-        for (uint64_t y = 0; y < fb->height; ++y)
-            for (uint64_t x = 0; x < fb->width; ++x)
-                put_pixel(fb, x, y, 0x00101828);
-        draw_banner(fb);
-        serial_write("NOVA OS: framebuffer ready\n");
-    } else {
-        serial_write("NOVA OS: framebuffer unavailable\n");
+    nova_serial_init();
+    nova_cpu_detect(&cpu_info);
+
+    struct limine_framebuffer_response *fb_response = framebuffer_request.response;
+    if (fb_response != NULL && fb_response->framebuffer_count > 0 &&
+        fb_response->framebuffers != NULL && fb_response->framebuffers[0] != NULL)
+        nova_gfx_init(fb_response->framebuffers[0]);
+
+    console_write("\nNOVA OS 0.3-dev\n");
+    console_write("64-bit kernel foundation loaded through Limine.\n");
+    console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
+    console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
+    console_write(memory_map_request.response != NULL ? "Bootloader memory map: received.\n" : "Bootloader memory map: unavailable.\n");
+    console_write("Input: PS/2 keyboard polling + COM1 serial.\n");
+    console_write("Security note: early kernel only; do not use as a secure production OS.\n");
+    console_write("Type HELP to see the available commands.\n\n");
+    console_prompt();
+
+    for (;;) {
+        const int serial_char = nova_serial_read_char();
+        if (serial_char >= 0) accept_input_char((char)serial_char);
+        const char keyboard_char = nova_keyboard_poll();
+        if (keyboard_char != 0) accept_input_char(keyboard_char);
+        __asm__ volatile ("pause");
     }
-    serial_write("NOVA OS: initialization complete; halted safely\n");
-    halt_forever();
 }

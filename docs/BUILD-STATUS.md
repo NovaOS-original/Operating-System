@@ -1,5 +1,7 @@
 # Build status
 
-The repository now pins the Limine binary branch to `v12.9.3-binary` and has a Makefile target that downloads the bootloader when needed. The CI workflow attempts to build a hybrid BIOS/UEFI ISO and smoke-test BIOS boot in QEMU by looking for the kernel's final serial diagnostic.
+The main branch contains the initial x86_64/Limine diagnostic kernel. Its GitHub Actions workflow has passed a QEMU BIOS serial smoke test for the current base revision. That does not establish physical-hardware compatibility or a complete desktop OS.
 
-A successful commit does not itself prove that CI or boot succeeds. Check the GitHub Actions run for this commit and inspect the uploaded serial log and ISO artifact. If Limine changes its binary package layout or the protocol integration needs adjustment, update the build based on the actual failing log.
+The `rebuild/v0.3-interactive-foundation` branch adds a framebuffer shell, PS/2 and serial input polling, CPUID reporting, Limine memory-map reporting and a SHA-256 shell utility. Its own CI run must pass before the milestone is called boot-verified.
+
+A successful compile is not a boot test. A QEMU test is not a physical-device test. A VirtualBox test on one host is not proof of support for every x86_64 processor. Check the matching GitHub Actions run and retain its serial log and ISO artifact.
