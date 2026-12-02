@@ -9,15 +9,16 @@
 - Zero-filled physical allocation; release validates HHDM pointers, region membership and allocation state, and rejects double frees.
 - Initial four-level virtual mapper with EFER.NXE and CR0.WP enabled.
 - New mapping API rejects W+X combinations and uses NX for non-executable mappings.
-- Host-side tests for range alignment, reserved metadata exclusion, frame ownership, zeroing, free/reuse, double-free rejection, canonical addresses and W^X policy.
+- Bounded kernel heap with 16-byte alignment, overflow-safe request rounding, invalid/double-free rejection and block coalescing.
+- Host-side tests for range alignment, reserved metadata exclusion, frame ownership, zeroing, free/reuse, double-free rejection, canonical addresses, W^X policy and heap alignment overflow.
 
-These changes improve memory-safety foundations but do not constitute a hardened OS. Existing bootloader page tables have not been fully audited or normalized, and there is no process isolation, ring-3 boundary, guard-page policy, safe user-pointer handling, SMP synchronization or independent security review.
+These changes improve memory-management foundations but do not constitute a hardened OS. Existing bootloader page tables have not been fully audited or normalized, and there is no process isolation, ring-3 boundary, guard-page policy, safe user-pointer handling, SMP synchronization or independent security review.
 
 ## Required before describing NOVA as hardened
 
 1. GDT/TSS, IST-backed double-fault handling, detailed page-fault decoding and fault-injection tests.
 2. Complete page-table lifecycle, address-space management, W^X audit of all mappings, guard pages and kernel heap hardening.
-3. SMP-safe page allocator locks and page-table locks.
+3. SMP-safe page allocator, heap and page-table locks, plus allocation failure/recovery tests.
 4. Validate copy-on-user and system-call pointer checking before enabling user applications.
 5. Enable SMEP/SMAP only after correct page-table and exception handling exists; validate behavior in QEMU and hardware.
 6. Ring-3 userspace, syscall validation, process isolation, per-process address spaces and least-privilege capabilities.
@@ -31,4 +32,4 @@ Do not store secrets or use this kernel for sensitive workloads.
 
 ## Terminal tools
 
-Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm` and `memory` (physical allocator statistics), `vmm` (current page-table and permission status), `netcheck` and `firewall` (readiness reports only).
+Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm` and `memory` (physical allocator statistics), `vmm` (current page-table and permission status), `heap` (kernel heap statistics), `netcheck` and `firewall` (readiness reports only).

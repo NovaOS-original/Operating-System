@@ -20,7 +20,7 @@ ISO := $(BUILD)/novaos.iso
 LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
-SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c
+SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c
 OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o
 
 .PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host
@@ -59,6 +59,8 @@ test-host: | $(BUILD)
 	$(BUILD)/pmm-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/vmm_policy.c tests/vmm_policy_test.c -o $(BUILD)/vmm-policy-test
 	$(BUILD)/vmm-policy-test
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/heap_policy.c tests/heap_policy_test.c -o $(BUILD)/heap-policy-test
+	$(BUILD)/heap-policy-test
 
 $(KERNEL): $(OBJECTS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)

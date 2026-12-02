@@ -7,6 +7,7 @@
 #include "nova/interrupts.h"
 #include "nova/pmm.h"
 #include "nova/vmm.h"
+#include "nova/heap.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
 
@@ -176,6 +177,26 @@ static void print_vmm_summary(void) {
     console_write("\nNew mappings reject W+X permission combinations.\n");
 }
 
+static void print_heap_summary(void) {
+    struct nova_heap_stats stats;
+    nova_heap_get_stats(&stats);
+    if (!stats.ready) {
+        console_write("Kernel heap: unavailable.\n");
+        return;
+    }
+    console_write("Kernel heap: active.\nCommitted bytes: ");
+    print_unsigned(stats.committed_bytes);
+    console_write(" / ");
+    print_unsigned(stats.capacity_bytes);
+    console_write("\nAllocated blocks: ");
+    print_unsigned(stats.allocated_blocks);
+    console_write("; free blocks: ");
+    print_unsigned(stats.free_blocks);
+    console_write("\nFree payload bytes: ");
+    print_unsigned(stats.free_bytes);
+    console_write("\n");
+}
+
 static void print_cpu(void) {
     console_write("CPU vendor: ");
     console_write(cpu_info.vendor);
@@ -218,6 +239,7 @@ static void print_help(void) {
     console_write("  memory           Bootloader memory map and page allocator summary\n");
     console_write("  pmm              Physical page allocator statistics\n");
     console_write("  vmm              Virtual-memory manager status\n");
+    console_write("  heap             Kernel heap allocator status\n");
     console_write("  vm               Virtual-machine capability report\n");
     console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
@@ -293,12 +315,13 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 0.7-dev - x86_64 virtual-memory foundation\n");
+        console_write("NOVA OS 0.8-dev - x86_64 kernel heap foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
     else if (text_equal(command, "PMM")) print_pmm_summary();
     else if (text_equal(command, "VMM")) print_vmm_summary();
+    else if (text_equal(command, "HEAP")) print_heap_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -410,7 +433,7 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 0.7-dev\n");
+    console_write("\nNOVA OS 0.8-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
@@ -447,6 +470,50 @@ void kernel_main(void) {
         }
     }
     console_write(vmm_probe_ok ? "Virtual-memory mapper: map, write, translate, NX and unmap verified.\n" : "Virtual-memory mapper: unavailable or failed verification.\n");
+    int heap_probe_ok = 0;
+    if (vmm_probe_ok && nova_heap_init(hhdm->offset)) {
+        uint8_t *first = (uint8_t *)nova_heap_alloc(128u);
+        uint8_t *second = (uint8_t *)nova_heap_alloc(256u);
+        uint8_t *third = (uint8_t *)nova_heap_alloc(128u);
+        int checks_ok = first != NULL && second != NULL && third != NULL;
+        if (checks_ok) {
+            checks_ok = (((uintptr_t)first & 15u) == 0u) &&
+                        (((uintptr_t)second & 15u) == 0u) &&
+                        (((uintptr_t)third & 15u) == 0u);
+            first[0] = 0x11u;
+            second[0] = 0x22u;
+            third[0] = 0x33u;
+            checks_ok = checks_ok && first[0] == 0x11u &&
+                        second[0] == 0x22u && third[0] == 0x33u;
+            checks_ok = checks_ok &&
+                        nova_heap_free(first) &&
+                        nova_heap_free(second);
+            void *merged = checks_ok ? nova_heap_alloc(320u) : NULL;
+            checks_ok = checks_ok && merged == first;
+            if (merged != NULL) checks_ok = checks_ok && nova_heap_free(merged);
+            checks_ok = checks_ok && nova_heap_free(third);
+
+            uint8_t *large = (uint8_t *)nova_heap_alloc(8192u);
+            checks_ok = checks_ok && large != NULL;
+            if (large != NULL) {
+                large[0] = 0x5au;
+                large[8191] = 0xa5u;
+                checks_ok = checks_ok && large[0] == 0x5au &&
+                            large[8191] == 0xa5u;
+                const int freed = nova_heap_free(large);
+                const int double_free_rejected = !nova_heap_free(large);
+                checks_ok = checks_ok && freed && double_free_rejected;
+            }
+            uint8_t stack_value = 0;
+            checks_ok = checks_ok && !nova_heap_free(&stack_value);
+            void *reuse = nova_heap_alloc(64u);
+            checks_ok = checks_ok && reuse != NULL &&
+                        (((uintptr_t)reuse & 15u) == 0u);
+            if (reuse != NULL) checks_ok = checks_ok && nova_heap_free(reuse);
+        }
+        heap_probe_ok = checks_ok;
+    }
+    console_write(heap_probe_ok ? "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified.\n" : "Kernel heap: unavailable or failed verification.\n");
     console_write("Input: PS/2 keyboard polling + COM1 serial.\n");
     console_write("Security note: early kernel only; do not use as a secure production OS.\n");
     console_write("Type HELP to see the available commands.\n\n");
