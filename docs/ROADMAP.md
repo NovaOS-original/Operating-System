@@ -6,7 +6,7 @@
 - [x] COM1 diagnostics and QEMU serial input
 - [x] Framebuffer status display and shell text output
 - [x] CPUID processor identification and feature reporting
-- [x] Limine memory-map discovery and RAM summary
+- [x] Limine memory-map and HHDM discovery
 - [x] SHA-256 text integrity command
 - [x] CI build and QEMU BIOS boot smoke test
 
@@ -20,14 +20,17 @@
 - [ ] IST-backed double-fault stack and detailed page-fault diagnostics
 
 ## M3 — Memory management
-- [x] Limine HHDM discovery
-- [x] Physical page allocator limited to USABLE memory-map ranges
-- [x] Physical range alignment/overflow unit tests
-- [x] Zero-filled page allocation and boot-time allocation probe
-- [ ] Free-page tracking with allocation/double-free validation
-- [ ] Virtual-memory map/unmap and permission checks
+- [x] Physical page allocator restricted to USABLE ranges
+- [x] Zero-filled page allocation and host-side range/overflow tests
+- [x] Four-level page-table walk for the active address space
+- [x] Map, translate, unmap and local TLB invalidation
+- [x] NXE and CR0.WP enablement; reject W+X on new mappings
+- [x] QEMU test: map a page, write/read it, verify translation and permissions, unmap it
+- [ ] Page-frame release tracking and double-free validation
+- [ ] Virtual address-space creation/destruction and guard pages
+- [ ] Mapping replacement/protection-update APIs and full page-table audit
 - [ ] Kernel heap with overflow/alignment tests
-- [ ] Enable NX and W^X; later SMEP/SMAP with correct exception handling
+- [ ] Fault-safe copy between kernel and future user address spaces
 
 ## M4 — Devices and storage
 - [ ] ACPI and PCI discovery
