@@ -1,12 +1,12 @@
 # Build status
 
-## v0.7 physical-page lifecycle milestone
+## v0.8 bounded kernel heap milestone
 
-The physical-memory allocator now keeps a bitmap for each usable memory region. It reserves the bitmap storage pages at the beginning of that region and exposes only the remaining frames to the free list. Each allocation marks its frame owned and clears all 4096 bytes. The new free operation checks HHDM address alignment, region membership, reserved-metadata exclusion and the allocation bit before releasing a frame. A second free is rejected without corrupting the free list.
+The v0.8 branch adds a page-backed kernel heap in a reserved 16 MiB virtual window. It maps physical frames from PMM through the VMM when more space is needed, uses 16-byte-aligned payloads, splits blocks on allocation, coalesces adjacent free blocks on release, and validates pointers against the heap block list. Zero-size and overflow-sized requests fail cleanly; allocation fails when the virtual capacity or physical memory is exhausted.
 
-Host-side tests cover range normalization, overflow rejection, reserved-region exclusion, metadata ownership, all-frame exhaustion, zeroing, free/reuse and double-free rejection. CI must also build/link the kernel and ISO and boot QEMU, where the kernel repeats the allocate/free/double-free/reuse probe.
+Host tests cover zero-size requests, 16-byte alignment and integer-overflow boundaries. QEMU boot allocates aligned blocks, checks read/write access, frees and coalesces them, forces expansion past the initial page, tests reuse, and rejects invalid/double frees.
 
-The allocator is bounded to 128 usable memory regions and is not SMP-safe yet. The virtual-memory manager still does not reclaim page-table pages or provide process address spaces.
+The heap retains mapped pages after blocks are freed. It has no guard pages, SMP locks, per-process arenas or complete corruption-hardening. The PMM is also currently limited to 128 regions and the VMM remains a single-address-space mapper.
 
 ## Release discipline
 
