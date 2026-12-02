@@ -1,0 +1,31 @@
+#ifndef NOVA_VMM_H
+#define NOVA_VMM_H
+
+#include <stdint.h>
+
+#define NOVA_VMM_WRITE   (1u << 0)
+#define NOVA_VMM_USER    (1u << 1)
+#define NOVA_VMM_EXECUTE (1u << 2)
+
+struct nova_vmm_stats {
+    uint64_t root_physical;
+    uint64_t map_operations;
+    uint64_t unmap_operations;
+    uint8_t ready;
+    uint8_t nx_enabled;
+    uint8_t write_protect_enabled;
+    uint8_t four_level_paging;
+};
+
+/* Pure helpers are host-tested without executing privileged CPU instructions. */
+int nova_vmm_is_canonical(uint64_t virtual_address);
+int nova_vmm_validate_flags(uint64_t flags);
+
+int nova_vmm_init(uint64_t hhdm_offset);
+int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags);
+int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address);
+int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
+                       uint64_t *effective_flags);
+void nova_vmm_get_stats(struct nova_vmm_stats *stats);
+
+#endif

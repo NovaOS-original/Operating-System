@@ -6,6 +6,7 @@
 #include "nova/keyboard.h"
 #include "nova/interrupts.h"
 #include "nova/pmm.h"
+#include "nova/vmm.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
 
@@ -148,6 +149,29 @@ static void print_pmm_summary(void) {
     console_write("\n");
 }
 
+static void print_vmm_summary(void) {
+    struct nova_vmm_stats stats;
+    nova_vmm_get_stats(&stats);
+    if (!stats.ready) {
+        console_write("Virtual-memory manager: unavailable.\n");
+        return;
+    }
+    console_write("Virtual-memory manager: active (four-level paging).\n");
+    console_write("NXE: ");
+    console_write(stats.nx_enabled ? "enabled" : "unavailable");
+    console_write("; CR0.WP: ");
+    console_write(stats.write_protect_enabled ? "enabled" : "disabled");
+    console_write("\nCurrent root physical page: 0x");
+    static const char hex[] = "0123456789abcdef";
+    for (int shift = 60; shift >= 0; shift -= 4)
+        console_putc(hex[(stats.root_physical >> (uint32_t)shift) & 0x0fu]);
+    console_write("\nMap operations: ");
+    print_unsigned(stats.map_operations);
+    console_write("; unmap operations: ");
+    print_unsigned(stats.unmap_operations);
+    console_write("\nNew mappings reject W+X permission combinations.\n");
+}
+
 static void print_cpu(void) {
     console_write("CPU vendor: ");
     console_write(cpu_info.vendor);
@@ -189,6 +213,7 @@ static void print_help(void) {
     console_write("  cpu              Processor model and feature report\n");
     console_write("  memory           Bootloader memory map and page allocator summary\n");
     console_write("  pmm              Physical page allocator statistics\n");
+    console_write("  vmm              Virtual-memory manager status\n");
     console_write("  vm               Virtual-machine capability report\n");
     console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
@@ -264,11 +289,12 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 0.5-dev - x86_64 physical-memory foundation\n");
+        console_write("NOVA OS 0.6-dev - x86_64 virtual-memory foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
     else if (text_equal(command, "PMM")) print_pmm_summary();
+    else if (text_equal(command, "VMM")) print_vmm_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -368,12 +394,43 @@ void kernel_main(void) {
                             probe[NOVA_PAGE_SIZE - 1u] == 0);
         }
     }
-    console_write("\nNOVA OS 0.5-dev\n");
+    console_write("\nNOVA OS 0.6-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
     console_write(memory_map_request.response != NULL ? "Bootloader memory map: received.\n" : "Bootloader memory map: unavailable.\n");
     console_write(pmm_probe_ok ? "Physical page allocator: ready; zero-page allocation verified.\n" : "Physical page allocator: unavailable or failed verification.\n");
+    int vmm_probe_ok = 0;
+    const uint64_t vmm_test_virtual = 0x0000400000000000ull;
+    if (pmm_ready && hhdm != NULL && nova_vmm_init(hhdm->offset)) {
+        void *test_page = nova_pmm_alloc_page();
+        if (test_page != NULL) {
+            const uint64_t test_physical =
+                (uint64_t)(uintptr_t)test_page - hhdm->offset;
+            if (nova_vmm_map(vmm_test_virtual, test_physical, NOVA_VMM_WRITE)) {
+                volatile uint64_t *mapped =
+                    (volatile uint64_t *)(uintptr_t)vmm_test_virtual;
+                const uint64_t test_value = 0x4e4f5641564d4d31ull;
+                *mapped = test_value;
+                uint64_t translated = 0;
+                uint64_t effective_flags = 0;
+                const int translated_ok =
+                    nova_vmm_translate(vmm_test_virtual, &translated, &effective_flags);
+                vmm_probe_ok = translated_ok &&
+                    translated == test_physical &&
+                    *mapped == test_value &&
+                    (effective_flags & NOVA_VMM_WRITE) != 0 &&
+                    (effective_flags & NOVA_VMM_EXECUTE) == 0;
+                uint64_t removed_physical = 0;
+                if (!nova_vmm_unmap(vmm_test_virtual, &removed_physical) ||
+                    removed_physical != test_physical)
+                    vmm_probe_ok = 0;
+                if (nova_vmm_translate(vmm_test_virtual, &translated, NULL))
+                    vmm_probe_ok = 0;
+            }
+        }
+    }
+    console_write(vmm_probe_ok ? "Virtual-memory mapper: map, write, translate, NX and unmap verified.\n" : "Virtual-memory mapper: unavailable or failed verification.\n");
     console_write("Input: PS/2 keyboard polling + COM1 serial.\n");
     console_write("Security note: early kernel only; do not use as a secure production OS.\n");
     console_write("Type HELP to see the available commands.\n\n");

@@ -45,4 +45,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. The current v0.4 kernel does not yet meet this gate.
+A checkbox is complete only when code exists and tests prove it. The v0.6 kernel has an initial physical allocator and single-address-space virtual mapper, but the complete memory-management, device, storage, userspace, networking, compatibility and desktop gates remain open.

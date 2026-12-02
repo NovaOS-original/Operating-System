@@ -1,0 +1,320 @@
+#include <stddef.h>
+#include <stdint.h>
+#include "nova/pmm.h"
+#include "nova/vmm.h"
+
+#define X86_PAGE_PRESENT (1ull << 0)
+#define X86_PAGE_WRITE   (1ull << 1)
+#define X86_PAGE_USER    (1ull << 2)
+#define X86_PAGE_LARGE   (1ull << 7)
+#define X86_PAGE_NX      (1ull << 63)
+#define X86_CR0_WP       (1ull << 16)
+#define X86_CR4_LA57     (1ull << 12)
+#define X86_EFER_NXE     (1ull << 11)
+#define X86_IA32_EFER    0xc0000080u
+#define X86_PAGE_SIZE    4096ull
+#define X86_MAX_PHYS_BITS 52u
+
+static uint64_t hhdm_offset;
+static uint64_t physical_address_mask;
+static uint64_t root_physical;
+static volatile uint64_t *root_table;
+static uint64_t map_operations;
+static uint64_t unmap_operations;
+static uint8_t vmm_ready;
+static uint8_t nx_enabled;
+static uint8_t write_protect_enabled;
+
+static void cpuid(uint32_t leaf, uint32_t subleaf,
+                  uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
+    __asm__ volatile ("cpuid"
+        : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
+        : "a"(leaf), "c"(subleaf));
+}
+
+static uint64_t read_cr0(void) {
+    uint64_t value;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(value));
+    return value;
+}
+
+static uint64_t read_cr3(void) {
+    uint64_t value;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(value));
+    return value;
+}
+
+static uint64_t read_cr4(void) {
+    uint64_t value;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(value));
+    return value;
+}
+
+static void write_cr0(uint64_t value) {
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(value) : "memory");
+}
+
+static uint64_t read_msr(uint32_t msr) {
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+static void write_msr(uint32_t msr, uint64_t value) {
+    const uint32_t low = (uint32_t)value;
+    const uint32_t high = (uint32_t)(value >> 32);
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"(low), "d"(high) : "memory");
+}
+
+static uint64_t irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void irq_restore(uint64_t flags) {
+    if ((flags & (1ull << 9)) != 0)
+        __asm__ volatile ("sti" : : : "memory");
+}
+
+static void invalidate_page(uint64_t virtual_address) {
+    __asm__ volatile ("invlpg (%0)" : : "r"((uintptr_t)virtual_address) : "memory");
+}
+
+static int discover_physical_mask(uint64_t *mask) {
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    cpuid(0x80000000u, 0, &a, &b, &c, &d);
+    uint32_t bits = 36u;
+    if (a >= 0x80000008u) {
+        cpuid(0x80000008u, 0, &a, &b, &c, &d);
+        const uint32_t reported = a & 0xffu;
+        if (reported >= 32u && reported <= X86_MAX_PHYS_BITS) bits = reported;
+    }
+    if (bits > X86_MAX_PHYS_BITS) bits = X86_MAX_PHYS_BITS;
+    *mask = ((1ull << bits) - 1ull) & ~(X86_PAGE_SIZE - 1ull);
+    return 1;
+}
+
+static int enable_nx_and_wp(void) {
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    cpuid(0x80000000u, 0, &a, &b, &c, &d);
+    if (a < 0x80000001u) return 0;
+    cpuid(0x80000001u, 0, &a, &b, &c, &d);
+    if ((d & (1u << 20)) == 0) return 0;
+
+    uint64_t efer = read_msr(X86_IA32_EFER);
+    if ((efer & X86_EFER_NXE) == 0) {
+        efer |= X86_EFER_NXE;
+        write_msr(X86_IA32_EFER, efer);
+    }
+    nx_enabled = 1;
+
+    uint64_t cr0 = read_cr0();
+    if ((cr0 & X86_CR0_WP) == 0) {
+        cr0 |= X86_CR0_WP;
+        write_cr0(cr0);
+    }
+    write_protect_enabled = 1;
+    return 1;
+}
+
+static volatile uint64_t *table_from_physical(uint64_t physical) {
+    if ((physical & (X86_PAGE_SIZE - 1ull)) != 0 ||
+        (physical & ~physical_address_mask) != 0 ||
+        physical > UINT64_MAX - hhdm_offset)
+        return NULL;
+    const uint64_t virtual_address = hhdm_offset + physical;
+    if (!nova_vmm_is_canonical(virtual_address)) return NULL;
+    return (volatile uint64_t *)(uintptr_t)virtual_address;
+}
+
+static uint64_t physical_from_hhdm_pointer(const void *pointer) {
+    const uint64_t virtual_address = (uint64_t)(uintptr_t)pointer;
+    if (virtual_address < hhdm_offset) return UINT64_MAX;
+    const uint64_t physical = virtual_address - hhdm_offset;
+    if ((physical & (X86_PAGE_SIZE - 1ull)) != 0 ||
+        (physical & ~physical_address_mask) != 0)
+        return UINT64_MAX;
+    return physical;
+}
+
+static volatile uint64_t *child_table(volatile uint64_t *parent,
+                                      uint16_t index, int user_mapping, int create) {
+    uint64_t entry = parent[index];
+    if ((entry & X86_PAGE_PRESENT) == 0) {
+        if (!create) return NULL;
+        void *page = nova_pmm_alloc_page();
+        if (page == NULL) return NULL;
+        const uint64_t physical = physical_from_hhdm_pointer(page);
+        if (physical == UINT64_MAX) return NULL;
+        entry = physical | X86_PAGE_PRESENT | X86_PAGE_WRITE;
+        if (user_mapping) entry |= X86_PAGE_USER;
+        parent[index] = entry;
+        return (volatile uint64_t *)page;
+    }
+
+    /* A 1 GiB or 2 MiB mapping cannot be used as a page-table pointer. */
+    if ((entry & X86_PAGE_LARGE) != 0) return NULL;
+    if (create && (entry & X86_PAGE_WRITE) == 0) {
+        entry |= X86_PAGE_WRITE;
+        parent[index] = entry;
+    }
+    if (create && user_mapping && (entry & X86_PAGE_USER) == 0) {
+        entry |= X86_PAGE_USER;
+        parent[index] = entry;
+    }
+    return table_from_physical(entry & physical_address_mask);
+}
+
+static int locate_leaf(uint64_t virtual_address, volatile uint64_t **leaf,
+                       int user_mapping, int create) {
+    const uint16_t indexes[4] = {
+        (uint16_t)((virtual_address >> 39) & 0x1ffu),
+        (uint16_t)((virtual_address >> 30) & 0x1ffu),
+        (uint16_t)((virtual_address >> 21) & 0x1ffu),
+        (uint16_t)((virtual_address >> 12) & 0x1ffu)
+    };
+    volatile uint64_t *table = root_table;
+    for (size_t level = 0; level < 3u; ++level) {
+        table = child_table(table, indexes[level], user_mapping, create);
+        if (table == NULL) return 0;
+    }
+    *leaf = &table[indexes[3]];
+    return 1;
+}
+
+int nova_vmm_init(uint64_t offset) {
+    if (vmm_ready || !nova_vmm_is_canonical(offset) || offset == 0) return 0;
+    if ((read_cr4() & X86_CR4_LA57) != 0) return 0;
+    if (!discover_physical_mask(&physical_address_mask)) return 0;
+    if (!enable_nx_and_wp()) return 0;
+
+    hhdm_offset = offset;
+    root_physical = read_cr3() & physical_address_mask;
+    if (root_physical == 0) return 0;
+    root_table = table_from_physical(root_physical);
+    if (root_table == NULL) return 0;
+
+    vmm_ready = 1;
+    return 1;
+}
+
+int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
+    if (!vmm_ready || !nova_vmm_is_canonical(virtual_address) ||
+        virtual_address < X86_PAGE_SIZE ||
+        (virtual_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
+        (physical_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
+        (physical_address & ~physical_address_mask) != 0 ||
+        !nova_vmm_validate_flags(flags))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    volatile uint64_t *leaf = NULL;
+    if (!locate_leaf(virtual_address, &leaf,
+                     (flags & NOVA_VMM_USER) != 0, 1) || leaf == NULL ||
+        (*leaf & X86_PAGE_PRESENT) != 0) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    uint64_t entry = physical_address | X86_PAGE_PRESENT;
+    if ((flags & NOVA_VMM_WRITE) != 0) entry |= X86_PAGE_WRITE;
+    if ((flags & NOVA_VMM_USER) != 0) entry |= X86_PAGE_USER;
+    if ((flags & NOVA_VMM_EXECUTE) == 0) entry |= X86_PAGE_NX;
+    *leaf = entry;
+    invalidate_page(virtual_address);
+    ++map_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
+    if (!vmm_ready || physical_address == NULL ||
+        !nova_vmm_is_canonical(virtual_address) ||
+        virtual_address < X86_PAGE_SIZE ||
+        (virtual_address & (X86_PAGE_SIZE - 1ull)) != 0)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    volatile uint64_t *leaf = NULL;
+    if (!locate_leaf(virtual_address, &leaf, 0, 0) || leaf == NULL ||
+        (*leaf & X86_PAGE_PRESENT) == 0) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    *physical_address = *leaf & physical_address_mask;
+    *leaf = 0;
+    invalidate_page(virtual_address);
+    ++unmap_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
+                       uint64_t *effective_flags) {
+    if (!vmm_ready || physical_address == NULL ||
+        !nova_vmm_is_canonical(virtual_address))
+        return 0;
+
+    const uint16_t indexes[4] = {
+        (uint16_t)((virtual_address >> 39) & 0x1ffu),
+        (uint16_t)((virtual_address >> 30) & 0x1ffu),
+        (uint16_t)((virtual_address >> 21) & 0x1ffu),
+        (uint16_t)((virtual_address >> 12) & 0x1ffu)
+    };
+    volatile uint64_t *table = root_table;
+    int writable = 1, user = 1, executable = 1;
+
+    for (size_t level = 0; level < 4u; ++level) {
+        const uint64_t entry = table[indexes[level]];
+        if ((entry & X86_PAGE_PRESENT) == 0) return 0;
+        writable = writable && ((entry & X86_PAGE_WRITE) != 0);
+        user = user && ((entry & X86_PAGE_USER) != 0);
+        executable = executable && ((entry & X86_PAGE_NX) == 0);
+
+        if (level == 1u && (entry & X86_PAGE_LARGE) != 0) {
+            *physical_address =
+                (entry & physical_address_mask & ~((1ull << 30) - 1ull)) |
+                (virtual_address & ((1ull << 30) - 1ull));
+            goto done;
+        }
+        if (level == 2u && (entry & X86_PAGE_LARGE) != 0) {
+            *physical_address =
+                (entry & physical_address_mask & ~((1ull << 21) - 1ull)) |
+                (virtual_address & ((1ull << 21) - 1ull));
+            goto done;
+        }
+        if (level == 3u) {
+            *physical_address = (entry & physical_address_mask) |
+                                (virtual_address & (X86_PAGE_SIZE - 1ull));
+            goto done;
+        }
+
+        table = table_from_physical(entry & physical_address_mask);
+        if (table == NULL) return 0;
+    }
+
+    return 0;
+
+done:
+    if (effective_flags != NULL) {
+        uint64_t flags = 0;
+        if (writable) flags |= NOVA_VMM_WRITE;
+        if (user) flags |= NOVA_VMM_USER;
+        if (executable) flags |= NOVA_VMM_EXECUTE;
+        *effective_flags = flags;
+    }
+    return 1;
+}
+
+void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
+    if (stats == NULL) return;
+    stats->root_physical = root_physical;
+    stats->map_operations = map_operations;
+    stats->unmap_operations = unmap_operations;
+    stats->ready = vmm_ready;
+    stats->nx_enabled = nx_enabled;
+    stats->write_protect_enabled = write_protect_enabled;
+    stats->four_level_paging = (uint8_t)((read_cr4() & X86_CR4_LA57) == 0);
+}
