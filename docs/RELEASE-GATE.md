@@ -9,7 +9,7 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Complete GDT/TSS, IDT, APIC/IOAPIC, SMP and per-CPU interrupt stacks.
 
 ## Memory and reliability
-- [ ] Physical page allocator with reserved-range safety and tests.
+- [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
 - [ ] Virtual-memory manager with permission enforcement, NX and W^X.
 - [ ] Kernel heap, allocation-failure behavior, guard pages and fuzz/property tests.
 - [ ] Page-fault and double-fault diagnostics; interrupt/fault injection tests.
@@ -45,4 +45,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. The v0.6 kernel has an initial physical allocator and single-address-space virtual mapper, but the complete memory-management, device, storage, userspace, networking, compatibility and desktop gates remain open.
+A checkbox is complete only when code exists and tests prove it. The v0.7 kernel has a bitmap-backed physical allocator and an initial single-address-space virtual mapper, but the complete memory-management, device, storage, userspace, networking, compatibility and desktop gates remain open.

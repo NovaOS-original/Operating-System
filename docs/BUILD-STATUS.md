@@ -1,12 +1,12 @@
 # Build status
 
-## v0.6 virtual-memory development milestone
+## v0.7 physical-page lifecycle milestone
 
-The v0.6 branch adds a four-level x86_64 page-table mapper on the currently active CR3. It supports mapping, translating and unmapping 4 KiB pages, local TLB invalidation, 48-bit canonical-address validation, EFER.NXE and CR0.WP enablement, and rejection of writable+executable flag combinations for newly created mappings.
+The physical-memory allocator now keeps a bitmap for each usable memory region. It reserves the bitmap storage pages at the beginning of that region and exposes only the remaining frames to the free list. Each allocation marks its frame owned and clears all 4096 bytes. The new free operation checks HHDM address alignment, region membership, reserved-metadata exclusion and the allocation bit before releasing a frame. A second free is rejected without corrupting the free list.
 
-Host tests cover canonical-address boundaries and mapping-flag policy. CI must compile/link the kernel and hybrid ISO, run SHA-256/PMM/VMM policy tests, then boot QEMU and observe a mapping probe that writes a value, verifies its translated physical address and effective permissions, unmaps it and confirms the translation disappears.
+Host-side tests cover range normalization, overflow rejection, reserved-region exclusion, metadata ownership, all-frame exhaustion, zeroing, free/reuse and double-free rejection. CI must also build/link the kernel and ISO and boot QEMU, where the kernel repeats the allocate/free/double-free/reuse probe.
 
-This is not yet a full virtual-memory subsystem. It does not support address-space lifecycle, page reclamation, page-table freeing, protection replacement, guard pages, heap allocation, global W^X auditing or user-mode process isolation.
+The allocator is bounded to 128 usable memory regions and is not SMP-safe yet. The virtual-memory manager still does not reclaim page-table pages or provide process address spaces.
 
 ## Release discipline
 
