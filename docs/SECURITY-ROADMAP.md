@@ -6,11 +6,11 @@
 - Keep the linker segments distinct for requests, executable text, read-only data and writable data.
 - Detect CPU security capabilities (NX, SMEP, SMAP) but report them as CPU capabilities, not as protections already enabled.
 - Provide SHA-256 for manually supplied text to support basic integrity exercises.
-- Provide an early-boot audit that explicitly reports missing security subsystems.
+- Provide an early-boot audit that explicitly reports missing security subsystems.\n- Install an IDT and fatal exception handler; remap the legacy PIC and run a timer IRQ. These are reliability foundations, not isolation controls.
 
 ## Required before describing NOVA as hardened
 
-1. Exception handling with safe diagnostics and no silent fault loops.
+1. Complete exception handling, page-fault decoding, double-fault IST stack, interrupt-controller hardening and fault-injection tests.
 2. Physical/virtual memory management with W^X mappings, NX enforcement, guard pages and strict bounds checks.
 3. Enable SMEP/SMAP only after correct page-table and fault handling exists; validate behavior in QEMU and hardware.
 4. Ring 3 userspace, syscall validation, process isolation, per-process address spaces and least-privilege capabilities.

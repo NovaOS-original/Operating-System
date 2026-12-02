@@ -2,17 +2,17 @@
 
 NOVA OS is an independent operating-system research project. The current development target is a 64-bit x86_64 kernel loaded by Limine, with a framebuffer console and interactive early-boot shell.
 
-## v0.3 development foundation
+## v0.4 interrupt-enabled kernel foundation
 
 - x86_64 ELF kernel with a private 64 KiB stack
 - Hybrid BIOS/UEFI ISO build path using a pinned Limine release
 - Framebuffer status display and text output (24-bit/32-bit RGB)
 - Polling PS/2 keyboard input and COM1 serial input/output
-- CPUID vendor/model and selected feature report
+- x86_64 IDT, assembly exception stubs and fatal CPU-fault diagnostics\n- Legacy 8259 PIC remap and PIT system timer (100 Hz) with boot-time tick verification\n- CPUID vendor/model and selected feature report
 - Limine physical-memory-map discovery and RAM summary
-- Shell: `help`, `cpu`, `memory`, `vm`, `arch`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`
+- Shell: `help`, `cpu`, `memory`, `vm`, `uptime`, `arch`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`
 
-This is still an early kernel foundation. A scheduler, user mode, filesystem, network stack, active firewall, application loaders, device ecosystem, compositor and full desktop are not implemented yet. Do not use it for sensitive data or production workloads.
+This is still an early kernel foundation. A page allocator, virtual-memory manager, scheduler, user mode, filesystem, network stack, active firewall, application loaders, broad device support, compositor and full desktop are not implemented yet. Do not use it for sensitive data or production workloads.
 
 ## Build prerequisites
 

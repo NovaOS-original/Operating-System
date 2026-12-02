@@ -4,6 +4,7 @@
 #include "nova/cpu.h"
 #include "nova/graphics.h"
 #include "nova/keyboard.h"
+#include "nova/interrupts.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
 
@@ -165,6 +166,7 @@ static void print_help(void) {
     console_write("  cpu              Processor model and feature report\n");
     console_write("  memory           Bootloader memory-map summary\n");
     console_write("  vm               Virtual-machine capability report\n");
+    console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
     console_write("  compat           Windows/Linux/macOS compatibility status\n");
     console_write("  sec audit        Early-boot defensive security audit\n");
@@ -238,11 +240,21 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 0.3-dev - x86_64 interactive kernel foundation\n");
+        console_write("NOVA OS 0.4-dev - x86_64 interrupt-enabled kernel foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) print_memory_summary();
     else if (text_equal(command, "VM")) print_vm_report();
+    else if (text_equal(command, "UPTIME")) {
+        const uint64_t ticks = nova_timer_ticks();
+        console_write("System uptime: ");
+        print_unsigned(ticks / 100u);
+        console_putc('.');
+        print_unsigned((ticks % 100u) / 10u);
+        console_write(" seconds (100 Hz PIT ticks: ");
+        print_unsigned(ticks);
+        console_write(").\n");
+    }
     else if (text_equal(command, "ARCH")) {
         console_write("Built target: x86_64 only.\n");
         console_write("AArch64, RISC-V 64 and LoongArch 64 are future ports, not enabled builds.\n");
@@ -316,7 +328,10 @@ void kernel_main(void) {
         fb_response->framebuffers != NULL && fb_response->framebuffers[0] != NULL)
         nova_gfx_init(fb_response->framebuffers[0]);
 
-    console_write("\nNOVA OS 0.3-dev\n");
+    nova_interrupt_init();
+    while (nova_timer_ticks() < 2u) __asm__ volatile ("hlt");
+    console_write("Interrupt system: IDT loaded; PIC remapped; 100 Hz PIT timer verified.\n");
+    console_write("\nNOVA OS 0.4-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");

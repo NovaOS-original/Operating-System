@@ -1,6 +1,6 @@
-# Running NOVA OS in VirtualBox
+# Oracle VirtualBox acceptance testing — currently gated
 
-1. Build the hybrid ISO with `make` on a Linux build host, or download the ISO artifact from a successful GitHub Actions run.
+> **Do not begin this test yet.** Oracle VirtualBox testing is intentionally deferred until every release-gate item in [RELEASE-GATE.md](RELEASE-GATE.md) has an implementation and passing automated evidence. These notes are for the eventual acceptance run, not an instruction to test the current development kernel.\n\n1. Build the hybrid ISO with `make` on a Linux build host, or download the ISO artifact from a successful GitHub Actions run.
 2. Create a new virtual machine with **Type: Other** and **Version: Other/Unknown (64-bit)** (wording varies by VirtualBox release).
 3. Assign at least 2 virtual CPUs and 512 MiB RAM; 1 GiB is a more comfortable development setting.
 4. Attach `build/novaos.iso` as the virtual optical disk.

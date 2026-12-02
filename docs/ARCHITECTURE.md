@@ -1,6 +1,6 @@
 # NOVA OS architecture baseline
 
-## Current implementation (v0.3 development branch)
+## Current implementation (v0.4 development branch)
 
 NOVA is a freestanding x86_64 kernel loaded by Limine. The current image is a kernel-development environment, not yet a complete general-purpose operating system.
 
@@ -10,7 +10,7 @@ NOVA is a freestanding x86_64 kernel loaded by Limine. The current image is a ke
 - **Input:** a polling PS/2 keyboard path and COM1 serial input feed a shared command line.
 - **CPU discovery:** CPUID reports vendor, brand and selected hardware capability bits without assuming AVX or a particular Intel/AMD model.
 - **Memory discovery:** the Limine memory map is read for reporting only. A page allocator and virtual-memory manager are not implemented yet.
-- **Integrity utility:** a freestanding SHA-256 implementation backs the `sha256 TEXT` shell command.
+- **Interrupts:** a 256-entry IDT, exception/legacy IRQ stubs, fatal serial diagnostics, legacy PIC remapping and a 100 Hz PIT timer are initialized before the shell. Only IRQ0 is unmasked.\n- **Integrity utility:** a freestanding SHA-256 implementation backs the `sha256 TEXT` shell command.
 
 ## Planned kernel layers
 

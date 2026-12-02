@@ -8,7 +8,7 @@
 - [x] CPUID processor identification and feature reporting
 - [x] Limine memory-map discovery (reporting only)
 - [x] SHA-256 text integrity command
-- [ ] Verify the v0.3 branch in CI and boot it in QEMU BIOS and UEFI modes
+- [x] Verify the v0.3 branch in GitHub Actions with QEMU BIOS boot
 - [ ] Confirm VirtualBox boot on the maintainer's physical host
 
 ## M2 — CPU and fault foundations
