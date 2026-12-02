@@ -79,4 +79,18 @@ struct limine_memmap_request {
     struct limine_memmap_response *response;
 };
 
+#define LIMINE_HHDM_REQUEST_ID \
+    LIMINE_COMMON_MAGIC, 0x48dcf1cb8ad2b852, 0x63984e959a98244b
+
+struct limine_hhdm_response {
+    uint64_t revision;
+    uint64_t offset;
+};
+
+struct limine_hhdm_request {
+    uint64_t id[4];
+    uint64_t revision;
+    struct limine_hhdm_response *response;
+};
+
 #endif

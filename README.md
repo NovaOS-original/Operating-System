@@ -1,24 +1,27 @@
 # NOVA OS
 
-NOVA OS is an independent operating-system research project. The current development target is a 64-bit x86_64 kernel loaded by Limine, with a framebuffer console and interactive early-boot shell.
+NOVA OS is an independent operating-system research project. Its current implementation is a 64-bit x86_64 kernel loaded by Limine. The project is being built in testable milestones; it is not yet a complete desktop operating system.
 
-## v0.4 interrupt-enabled kernel foundation
+## v0.5 development foundation
 
-- x86_64 ELF kernel with a private 64 KiB stack
-- Hybrid BIOS/UEFI ISO build path using a pinned Limine release
-- Framebuffer status display and text output (24-bit/32-bit RGB)
-- Polling PS/2 keyboard input and COM1 serial input/output
-- x86_64 IDT, assembly exception stubs and fatal CPU-fault diagnostics\n- Legacy 8259 PIC remap and PIT system timer (100 Hz) with boot-time tick verification\n- CPUID vendor/model and selected feature report
-- Limine physical-memory-map discovery and RAM summary
-- Shell: `help`, `cpu`, `memory`, `vm`, `uptime`, `arch`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`
+- x86_64 ELF kernel with a private 64 KiB stack and Limine BIOS/UEFI hybrid ISO recipe
+- Framebuffer status screen and terminal with PS/2 polling and COM1 serial input
+- CPUID vendor/model and selected hardware feature reporting
+- IDT, exception/legacy IRQ stubs, fatal exception diagnostics and remapped 8259 PIC
+- 100 Hz PIT timer, boot-time tick verification and `uptime` command
+- Limine memory-map and HHDM discovery
+- Physical page-frame allocator using only memory-map entries marked USABLE
+- Zero-filled 4 KiB page allocation, range/overflow validation and host-side tests
+- SHA-256 text integrity command and defensive readiness reports
 
-This is still an early kernel foundation. A page allocator, virtual-memory manager, scheduler, user mode, filesystem, network stack, active firewall, application loaders, broad device support, compositor and full desktop are not implemented yet. Do not use it for sensitive data or production workloads.
+The kernel still lacks a virtual-memory manager, process scheduler, ring-3 userspace, filesystem, broad hardware drivers, network stack, active firewall, application loaders, compositor and desktop. Do not use it for sensitive data or production workloads.
 
 ## Build prerequisites
 
-Install `make`, GCC or an `x86_64-elf-gcc` cross compiler, matching binutils, `curl`, `tar`, `xorriso` and QEMU. Limine's pinned binary archive is downloaded by the Makefile into the ignored `vendor/` and `build/` directories.
+Install `make`, GCC or an `x86_64-elf-gcc` cross compiler, matching binutils, `curl`, `tar`, `xorriso` and QEMU.
 
 ```sh
+make ARCH=x86_64 test-host
 make ARCH=x86_64 kernel
 make ARCH=x86_64
 make run
@@ -30,16 +33,16 @@ For a cross compiler:
 make CROSS=x86_64-elf- kernel
 ```
 
-`make run` opens a QEMU window; use the VM keyboard to enter shell commands. QEMU's serial console is connected to stdio. `make debug` starts QEMU paused with a GDB server at `localhost:1234`.
+`make run` launches QEMU with its display and serial console. `make debug` starts QEMU paused with a GDB server at `localhost:1234`.
 
 ## VirtualBox
 
-See [docs/VIRTUALBOX.md](docs/VIRTUALBOX.md). The ISO contains BIOS and UEFI boot assets. Use an x86_64 guest; nested virtualization is not required for NOVA to run as a guest.
+Oracle VirtualBox acceptance testing is deliberately gated. Do not test the current development ISO in VirtualBox until every required release item has passing implementation and test evidence in [docs/RELEASE-GATE.md](docs/RELEASE-GATE.md). The VirtualBox guide is retained for the future acceptance run.
 
 ## CPU and foreign application support
 
-The only enabled kernel build is currently x86_64. AArch64, RISC-V 64 and LoongArch 64 are future architecture ports. Linux, Windows and macOS applications are not natively executable yet; they require executable loaders and ABI/API compatibility layers, or a suitable separate VM/emulator. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+The only enabled kernel build is x86_64. AArch64, RISC-V 64 and other architecture targets require separate, tested ports. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not natively executable yet; those require executable loaders and ABI/API compatibility layers or suitable separate VMs/emulators. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Security status
 
-The `sec audit` command reports CPU capabilities and missing protections honestly. The kernel currently lacks user/kernel isolation, an active firewall, signed package management and a verified secure-boot chain. See [docs/SECURITY-ROADMAP.md](docs/SECURITY-ROADMAP.md).
+The `sec audit` command reports detected CPU capabilities and missing protections. The kernel still has no ring-3 isolation, active firewall, signed package manager or verified secure-boot chain. See [docs/SECURITY-ROADMAP.md](docs/SECURITY-ROADMAP.md).

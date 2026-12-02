@@ -6,19 +6,25 @@
 - [x] COM1 diagnostics and QEMU serial input
 - [x] Framebuffer status display and shell text output
 - [x] CPUID processor identification and feature reporting
-- [x] Limine memory-map discovery (reporting only)
+- [x] Limine memory-map discovery and RAM summary
 - [x] SHA-256 text integrity command
-- [x] Verify the v0.3 branch in GitHub Actions with QEMU BIOS boot
-- [ ] Confirm VirtualBox boot on the maintainer's physical host
+- [x] CI build and QEMU BIOS boot smoke test
 
 ## M2 — CPU and fault foundations
-- [ ] GDT/TSS and IDT
-- [ ] Exception stubs, page-fault diagnostics and panic screen
-- [ ] PIC/APIC routing and timer interrupt
-- [ ] SMP discovery and per-CPU stacks
+- [ ] GDT/TSS (needed before privilege transitions)
+- [x] 256-entry IDT and exception/legacy IRQ stubs
+- [x] Fatal CPU exception diagnostics over serial
+- [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
+- [x] QEMU boot-time timer-tick assertion
+- [ ] Local APIC/IOAPIC and SMP discovery/per-CPU interrupt stacks
+- [ ] IST-backed double-fault stack and detailed page-fault diagnostics
 
 ## M3 — Memory management
-- [ ] Physical page allocator with host-side unit tests
+- [x] Limine HHDM discovery
+- [x] Physical page allocator limited to USABLE memory-map ranges
+- [x] Physical range alignment/overflow unit tests
+- [x] Zero-filled page allocation and boot-time allocation probe
+- [ ] Free-page tracking with allocation/double-free validation
 - [ ] Virtual-memory map/unmap and permission checks
 - [ ] Kernel heap with overflow/alignment tests
 - [ ] Enable NX and W^X; later SMEP/SMAP with correct exception handling
@@ -30,7 +36,7 @@
 - [ ] Writable filesystem and mount permissions
 
 ## M5 — Userspace and execution
-- [ ] Ring 3 transition and syscall ABI
+- [ ] Ring 3 transition, GDT/TSS and syscall ABI
 - [ ] Scheduler, process isolation and capabilities
 - [ ] ELF64 loader, dynamic linking and init process
 - [ ] Persistent shell and terminal applications
@@ -48,8 +54,8 @@
 
 ## M8 — Compatibility and multi-architecture
 - [ ] Linux-compatible ELF/syscall subset
-- [ ] PE/Win32 compatibility research or Windows VM manager
+- [ ] PE/Win32 compatibility research or a Windows VM manager
 - [ ] Documented macOS VM/emulation constraints
 - [ ] AArch64 and RISC-V 64 ports with architecture-specific CI
 
-A checkbox is complete only when implementation and reproducible verification evidence exist. Future targets and compatibility layers must remain labelled as planned until they pass tests.
+A checkbox is complete only when implementation and reproducible verification evidence exist. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.
