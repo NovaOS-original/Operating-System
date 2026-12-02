@@ -1,12 +1,12 @@
 # Build status
 
-## v0.8 bounded kernel heap milestone
+## v0.9 GDT/TSS/IST fault-foundation milestone
 
-The v0.8 branch adds a page-backed kernel heap in a reserved 16 MiB virtual window. It maps physical frames from PMM through the VMM when more space is needed, uses 16-byte-aligned payloads, splits blocks on allocation, coalesces adjacent free blocks on release, and validates pointers against the heap block list. Zero-size and overflow-sized requests fail cleanly; allocation fails when the virtual capacity or physical memory is exhausted.
+The kernel installs a dedicated GDT with 64-bit kernel code/data descriptors and a 64-bit TSS. The TSS uses the boot stack as RSP0 and provides separate 16 KiB IST stacks for double faults, NMIs and page faults. The GDT loader reloads CS and data selectors, loads TR and hands over to the new IDT; the kernel verifies CS=0x08, TR=0x18 and the IDTR base/limit.
 
-Host tests cover zero-size requests, 16-byte alignment and integer-overflow boundaries. QEMU boot allocates aligned blocks, checks read/write access, frees and coalesces them, forces expansion past the initial page, tests reuse, and rejects invalid/double frees.
+The page-fault handler reports CR2 and decodes common access and protection bits. GitHub Actions host tests validate TSS descriptor packing and vector-to-IST assignment. QEMU runs the normal boot path and a separate fault-injection ISO that deliberately writes to an unmapped canonical address; the test requires the IST3 diagnostic, CR2 output and a not-present cause.
 
-The heap retains mapped pages after blocks are freed. It has no guard pages, SMP locks, per-process arenas or complete corruption-hardening. The PMM is also currently limited to 128 regions and the VMM remains a single-address-space mapper.
+This still does not enable ring-3 applications. A dedicated double-fault injection test, APIC/IOAPIC, SMP and per-CPU stacks remain outstanding. The GDT/TSS is a privilege-transition prerequisite, not proof that user-mode isolation or security is ready.
 
 ## Release discipline
 

@@ -23,7 +23,7 @@ LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
 SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c
 OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o
 
-.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host
+.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso
 all: iso
 
 info:
@@ -105,3 +105,7 @@ debug: iso
 
 clean:
 	rm -rf $(BUILD)
+
+# Build a separate ISO that deliberately faults after the new IDT/TSS are live.
+pagefault-test-iso:
+	$(MAKE) BUILD=build-pagefault CFLAGS="$(CFLAGS) -DNOVA_TEST_PAGE_FAULT" iso

@@ -315,7 +315,7 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 0.8-dev - x86_64 kernel heap foundation\n");
+        console_write("NOVA OS 0.9-dev - x86_64 kernel heap foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
@@ -407,6 +407,11 @@ void kernel_main(void) {
         nova_gfx_init(fb_response->framebuffers[0]);
 
     nova_interrupt_init();
+#if defined(NOVA_TEST_PAGE_FAULT)
+    /* CI-only negative test: this canonical address is deliberately unmapped. */
+    *(volatile uint64_t *)(uintptr_t)0x0000600000000000ull = 0x4e4f564150464155ull;
+    for (;;) __asm__ volatile ("cli; hlt");
+#endif
     while (nova_timer_ticks() < 2u) __asm__ volatile ("hlt");
     console_write("Interrupt system: IDT loaded; PIC remapped; 100 Hz PIT timer verified.\n");
     int pmm_ready = 0;
@@ -433,7 +438,7 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 0.8-dev\n");
+    console_write("\nNOVA OS 0.9-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");

@@ -1,4 +1,4 @@
-name: NOVA OS kernel heap foundation build and QEMU smoke test
+name: NOVA OS GDT TSS IST foundation build and QEMU smoke test
 
 on:
   push:
@@ -30,24 +30,50 @@ jobs:
             -machine q35 -m 512M -cdrom build/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build/qemu-serial.log || status=$?
-          if grep -q "NOVA OS 0.8-dev" build/qemu-serial.log && \
+          if grep -q "NOVA OS 0.9-dev" build/qemu-serial.log && \
+             grep -q "GDT/TSS: loaded (CS=0x08, TR=0x18); DF/NMI/PF IST stacks ready" build/qemu-serial.log && \
              grep -q "100 Hz PIT timer verified" build/qemu-serial.log && \
              grep -q "Physical page allocator: zero-page, release, reuse and double-free rejection verified" build/qemu-serial.log && \
              grep -q "Virtual-memory mapper: map, write, translate, NX and unmap verified" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-serial.log; then
-            echo "NOVA OS IDT/PIC/PIT and shell boot markers found."
+            echo "NOVA OS GDT/TSS/IST and kernel boot markers found."
           else
             echo "QEMU boot/timer smoke test failed. Exit status: ${status:-0}"
             cat build/qemu-serial.log
+            exit 1
+          fi
+
+      - name: Build page-fault injection ISO
+        run: make pagefault-test-iso
+
+      - name: Verify page-fault IST diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-pagefault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-pagefault/qemu-pagefault.log
+          set -e
+          if grep -q "Page fault: dedicated IST3 stack was selected" build-pagefault/qemu-pagefault.log && \
+             grep -q "Page-fault address (CR2):" build-pagefault/qemu-pagefault.log && \
+             grep -q "page not present" build-pagefault/qemu-pagefault.log; then
+            echo "NOVA OS page-fault IST3 diagnostic test passed."
+          else
+            echo "Page-fault IST test failed."
+            cat build-pagefault/qemu-pagefault.log
             exit 1
           fi
       - name: Upload kernel, ISO and serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novaos-v0.8-x86_64
+          name: novaos-v0.9-x86_64
           path: |
             build/kernel.elf
             build/novaos.iso
             build/qemu-serial.log
+            build-pagefault/kernel.elf
+            build-pagefault/novaos.iso
+            build-pagefault/qemu-pagefault.log
