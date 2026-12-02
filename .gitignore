@@ -1,8 +1,4 @@
 build/
-vendor/
-*.o
-*.elf
 *.iso
-*.img
-*.bin
-*.log
+*.elf
+vendor/limine/

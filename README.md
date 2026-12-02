@@ -1,17 +1,31 @@
-# NOVA OS — Operating System
+# NOVA OS
 
-NOVA OS is a custom x86_64 operating-system project. This repository establishes the early freestanding kernel entry path and boot diagnostics.
+NOVA OS is an experimental, modular, operating-system project. The first target is a Limine-booted x86-64 kernel that can be built and tested in QEMU and VirtualBox-compatible virtual machines.
 
-## Current milestone
-- x86_64 ELF kernel and Limine boot protocol
-- Framebuffer banner and COM1 serial diagnostics
-- Safe halt loop
-- Makefile, linker script, and CI compile/link checks
+## Current rebuild branch
+- Own 64 KiB kernel stack and x86-64 baseline compilation (no optional SIMD dependency in early kernel C).
+- Exception IDT entries for CPU exception vectors 0-31 with serial panic diagnostics.
+- CPUID vendor and NX/SMEP/SMAP/SSE2 capability reporting.
+- Limine boot-memory-map discovery.
+- Framebuffer welcome screen with serial-only fallback.
+- Interactive COM1 serial terminal with help, about, cpu, mem, security, selftest, sha256 TEXT, clear, and halt commands.
+- Portable SHA-256 implementation with host test vectors.
 
-## Build prerequisites
-Install `make`, an `x86_64-elf-gcc` cross compiler and matching binutils, QEMU, and `xorriso`. Place Limine BIOS/UEFI files and its utility under `vendor/limine/` as documented in `docs/ROADMAP.md`.
+## Build
 
-Run `make kernel` to compile and link the kernel. Run `make` to attempt ISO creation and `make run` to launch QEMU. The ISO and QEMU boot are not yet verified; do not treat this as a bootable release.
+Install make, GCC/binutils (or an x86_64-elf cross-toolchain), QEMU, xorriso, and curl. Place the Limine binary release files under vendor/limine/, or let the Makefile download the pinned release.
 
-## Roadmap
-See `docs/ROADMAP.md` and `docs/MILESTONE-01.md`. The scheduler, memory manager, filesystem, network stack, user mode, and desktop are future milestones. Test in an emulator before considering physical hardware.
+Run these commands from the repository root:
+
+    make test
+    make check-elf
+    make
+    make run
+
+make run starts QEMU with the qemu64 CPU model and a serial terminal. Type help in the terminal. Use make debug to start QEMU paused for GDB.
+
+## Scope and limitations
+
+This is not yet a general-purpose desktop OS. Storage/filesystems, user mode, processes, scheduler, keyboard/mouse, networking, audio, GPU acceleration, a full desktop, and compatibility runtimes remain future milestones. The current kernel targets x86-64 only; AArch64 and RISC-V require distinct architecture ports. Windows/Linux/macOS applications will not run merely because their files can be opened: each needs its executable format and OS ABI, or a VM/emulator.
+
+See docs/ROADMAP.md and docs/BUILD-STATUS.md. Use an emulator for development; physical hardware validation has not been completed.
