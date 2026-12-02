@@ -21,7 +21,7 @@ LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
 SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c
-OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o
+OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o
 
 .PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host
 all: iso
@@ -42,6 +42,12 @@ $(BUILD)/%.o: kernel/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/entry.o: kernel/entry.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/interrupt_controller.o: kernel/interrupts.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/interrupts.o: kernel/interrupts.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 kernel: info check-toolchain $(KERNEL)

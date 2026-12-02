@@ -1,4 +1,4 @@
-name: NOVA OS kernel build and QEMU smoke test
+name: NOVA OS interrupt foundation build and QEMU smoke test
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
         run: make test-host
       - name: Build kernel and hybrid ISO
         run: make ARCH=x86_64
-      - name: BIOS boot smoke test
+      - name: BIOS boot and timer interrupt smoke test
         shell: bash
         run: |
           set -o pipefail
@@ -30,11 +30,12 @@ jobs:
             -machine q35 -m 512M -cdrom build/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build/qemu-serial.log || status=$?
-          if grep -q "NOVA OS 0.3-dev" build/qemu-serial.log && \
+          if grep -q "NOVA OS 0.4-dev" build/qemu-serial.log && \
+             grep -q "100 Hz PIT timer verified" build/qemu-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-serial.log; then
-            echo "NOVA OS shell boot marker found."
+            echo "NOVA OS IDT/PIC/PIT and shell boot markers found."
           else
-            echo "QEMU boot smoke test failed. Exit status: ${status:-0}"
+            echo "QEMU boot/timer smoke test failed. Exit status: ${status:-0}"
             cat build/qemu-serial.log
             exit 1
           fi
@@ -42,7 +43,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novaos-v0.3-x86_64
+          name: novaos-v0.4-x86_64
           path: |
             build/kernel.elf
             build/novaos.iso
