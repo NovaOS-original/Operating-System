@@ -1,7 +1,18 @@
+# NOVA OS build: the only implemented kernel target in this milestone is x86_64.
+ARCH ?= x86_64
 CROSS ?=
-CC := $(CROSS)gcc
-LD := $(CROSS)ld
-CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fno-pic -fno-pie -m64 -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -Iinclude
+CC = $(CROSS)gcc
+LD = $(CROSS)ld
+
+ifeq ($(ARCH),x86_64)
+ARCH_FLAGS := -m64 -march=x86-64 -mtune=generic -mno-red-zone -mcmodel=kernel -mgeneral-regs-only
+else
+$(error Unsupported ARCH='$(ARCH)'. Implemented target: x86_64. See docs/COMPATIBILITY.md)
+endif
+
+CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
+          -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables \
+          -fno-unwind-tables $(ARCH_FLAGS) -Iinclude
 LDFLAGS := -nostdlib -z max-page-size=0x1000 -T linker.ld
 BUILD := build
 KERNEL := $(BUILD)/kernel.elf
@@ -9,9 +20,16 @@ ISO := $(BUILD)/novaos.iso
 LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
+SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c
+OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o
 
-.PHONY: all kernel iso run debug clean limine check-toolchain
+.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host
 all: iso
+
+info:
+	@echo "NOVA OS target: $(ARCH)"
+	@echo "Compiler: $(CC)"
+	@echo "Bootloader: Limine v$(LIMINE_VERSION)"
 
 check-toolchain:
 	@command -v $(CC) >/dev/null || (echo "Missing compiler $(CC)"; exit 1)
@@ -20,16 +38,20 @@ check-toolchain:
 $(BUILD):
 	mkdir -p $(BUILD)
 
+$(BUILD)/%.o: kernel/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/entry.o: kernel/entry.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/kernel.o: kernel/kernel.c include/limine.h | $(BUILD)
-	$(CC) $(CFLAGS) -c $< -o $@
+kernel: info check-toolchain $(KERNEL)
 
-kernel: check-toolchain $(KERNEL)
+test-host: | $(BUILD)
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/sha256.c tests/sha256_test.c -o $(BUILD)/sha256-test
+	$(BUILD)/sha256-test
 
-$(KERNEL): $(BUILD)/entry.o $(BUILD)/kernel.o linker.ld
-	$(LD) $(LDFLAGS) -o $@ $(BUILD)/entry.o $(BUILD)/kernel.o
+$(KERNEL): $(OBJECTS) linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 
 limine: | $(BUILD)
 	@if [ ! -f $(LIMINE_ROOT)/limine-bios.sys ] && [ ! -f $(LIMINE_ROOT)/limine/limine-bios.sys ]; then \
@@ -61,10 +83,13 @@ iso: kernel limine
 	"$$LIMINE_BIN/limine" bios-install $(ISO)
 
 run: iso
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -no-reboot -no-shutdown -serial stdio
+	qemu-system-x86_64 -machine q35 -m 512M -cdrom $(ISO) -boot d -serial stdio -monitor none -no-reboot -no-shutdown
 
+vm: run
+
+# Starts a GDB server on TCP port 1234 and pauses before the first instruction.
 debug: iso
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -S -s -no-reboot -no-shutdown -serial stdio
+	qemu-system-x86_64 -machine q35 -m 512M -cdrom $(ISO) -boot d -S -s -serial stdio -monitor none -no-reboot -no-shutdown
 
 clean:
 	rm -rf $(BUILD)
