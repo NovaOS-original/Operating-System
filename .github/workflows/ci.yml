@@ -1,4 +1,4 @@
-name: Kernel build and QEMU smoke test
+name: NOVA OS kernel build and VM smoke test
 
 on:
   push:
@@ -14,29 +14,33 @@ jobs:
       - name: Install build and emulator tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git xorriso qemu-system-x86
-      - name: Build kernel and bootable ISO
+          sudo apt-get install -y build-essential git xorriso qemu-system-x86 binutils
+      - name: Run host-side unit tests
+        run: make test
+      - name: Build and validate freestanding ELF64 kernel
+        run: make check-elf
+      - name: Build bootable hybrid ISO
         run: make
-      - name: Smoke-test BIOS boot in QEMU
+      - name: Smoke-test baseline x86-64 boot in QEMU
         shell: bash
         run: |
           set -o pipefail
           timeout 20s qemu-system-x86_64 \
-            -machine q35 -m 256M -cdrom build/novaos.iso -boot d \
+            -machine q35 -cpu qemu64 -m 512M -cdrom build/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build/qemu-serial.log || status=$?
-          if grep -q "NOVA OS: initialization complete; halted safely" build/qemu-serial.log; then
-            echo "NOVA OS serial boot marker found."
+          if grep -q "NOVA OS: initialization complete; interactive terminal starting" build/qemu-serial.log; then
+            echo "NOVA OS reached the interactive serial terminal in the baseline x86-64 VM."
           else
-            echo "Boot smoke test failed (timeout exit is expected only if the marker was printed)."
+            echo "Boot smoke test failed; inspect the serial log below."
             cat build/qemu-serial.log
             exit 1
           fi
-      - name: Upload build artifacts
+      - name: Upload build artifacts and serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novaos-kernel-and-logs
+          name: novaos-foundation-build
           path: |
             build/kernel.elf
             build/novaos.iso
