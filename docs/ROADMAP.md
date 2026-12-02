@@ -21,14 +21,15 @@
 
 ## M3 — Memory management
 - [x] Physical page allocator restricted to USABLE ranges
-- [x] Zero-filled page allocation and host-side range/overflow tests
+- [x] Bitmap ownership tracking and reserved metadata pages
+- [x] Page release, reuse and double-free rejection
+- [x] Zero-filled frame allocation and host-side range/ownership tests
 - [x] Four-level page-table walk for the active address space
 - [x] Map, translate, unmap and local TLB invalidation
 - [x] NXE and CR0.WP enablement; reject W+X on new mappings
 - [x] QEMU test: map a page, write/read it, verify translation and permissions, unmap it
-- [ ] Page-frame release tracking and double-free validation
-- [ ] Virtual address-space creation/destruction and guard pages
-- [ ] Mapping replacement/protection-update APIs and full page-table audit
+- [ ] Page-table-page reclamation and virtual address-space lifecycle
+- [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit
 - [ ] Kernel heap with overflow/alignment tests
 - [ ] Fault-safe copy between kernel and future user address spaces
 

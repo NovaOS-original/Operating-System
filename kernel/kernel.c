@@ -146,6 +146,10 @@ static void print_pmm_summary(void) {
     print_unsigned(stats.free_pages);
     console_write("\nAllocated frames: ");
     print_unsigned(stats.allocated_pages);
+    console_write("\nReserved metadata frames: ");
+    print_unsigned(stats.metadata_pages);
+    console_write("\nManaged memory regions: ");
+    print_unsigned(stats.region_count);
     console_write("\n");
 }
 
@@ -289,7 +293,7 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 0.6-dev - x86_64 virtual-memory foundation\n");
+        console_write("NOVA OS 0.7-dev - x86_64 virtual-memory foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
@@ -389,17 +393,29 @@ void kernel_main(void) {
         pmm_ready = nova_pmm_init(memory_map_request.response, hhdm->offset);
         if (pmm_ready) {
             volatile uint8_t *probe = (volatile uint8_t *)nova_pmm_alloc_page();
-            pmm_probe_ok = (probe != NULL &&
-                            probe[0] == 0 &&
-                            probe[NOVA_PAGE_SIZE - 1u] == 0);
+            if (probe != NULL &&
+                probe[0] == 0 &&
+                probe[NOVA_PAGE_SIZE - 1u] == 0) {
+                const int freed_once = nova_pmm_free_page((void *)probe);
+                const int double_free_rejected =
+                    !nova_pmm_free_page((void *)probe);
+                volatile uint8_t *reused =
+                    (volatile uint8_t *)nova_pmm_alloc_page();
+                pmm_probe_ok = freed_once &&
+                    double_free_rejected &&
+                    reused == probe &&
+                    reused != NULL &&
+                    reused[0] == 0 &&
+                    reused[NOVA_PAGE_SIZE - 1u] == 0;
+            }
         }
     }
-    console_write("\nNOVA OS 0.6-dev\n");
+    console_write("\nNOVA OS 0.7-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
     console_write(memory_map_request.response != NULL ? "Bootloader memory map: received.\n" : "Bootloader memory map: unavailable.\n");
-    console_write(pmm_probe_ok ? "Physical page allocator: ready; zero-page allocation verified.\n" : "Physical page allocator: unavailable or failed verification.\n");
+    console_write(pmm_probe_ok ? "Physical page allocator: zero-page, release, reuse and double-free rejection verified.\n" : "Physical page allocator: unavailable or failed verification.\n");
     int vmm_probe_ok = 0;
     const uint64_t vmm_test_virtual = 0x0000400000000000ull;
     if (pmm_ready && hhdm != NULL && nova_vmm_init(hhdm->offset)) {
