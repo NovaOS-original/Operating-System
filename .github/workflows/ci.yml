@@ -1,4 +1,4 @@
-name: NOVA OS interrupt foundation build and QEMU smoke test
+name: NOVA OS physical memory foundation build and QEMU smoke test
 
 on:
   push:
@@ -30,8 +30,9 @@ jobs:
             -machine q35 -m 512M -cdrom build/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build/qemu-serial.log || status=$?
-          if grep -q "NOVA OS 0.4-dev" build/qemu-serial.log && \
+          if grep -q "NOVA OS 0.5-dev" build/qemu-serial.log && \
              grep -q "100 Hz PIT timer verified" build/qemu-serial.log && \
+             grep -q "Physical page allocator: ready; zero-page allocation verified" build/qemu-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-serial.log; then
             echo "NOVA OS IDT/PIC/PIT and shell boot markers found."
           else
@@ -43,7 +44,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novaos-v0.4-x86_64
+          name: novaos-v0.5-x86_64
           path: |
             build/kernel.elf
             build/novaos.iso

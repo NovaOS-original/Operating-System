@@ -20,7 +20,7 @@ ISO := $(BUILD)/novaos.iso
 LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
-SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c
+SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c
 OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o
 
 .PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host
@@ -55,6 +55,8 @@ kernel: info check-toolchain $(KERNEL)
 test-host: | $(BUILD)
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/sha256.c tests/sha256_test.c -o $(BUILD)/sha256-test
 	$(BUILD)/sha256-test
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/pmm.c tests/pmm_test.c -o $(BUILD)/pmm-test
+	$(BUILD)/pmm-test
 
 $(KERNEL): $(OBJECTS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
