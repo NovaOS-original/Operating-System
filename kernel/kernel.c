@@ -308,6 +308,7 @@ static void print_cpu(void) {
     console_write("\nCPU model: ");
     console_write(cpu_info.brand);
     console_write("\nFeatures detected: ");
+    if (cpu_info.has_apic) console_write("APIC ");
     if (cpu_info.has_sse2) console_write("SSE2 ");
     if (cpu_info.has_avx) console_write("AVX-capable ");
     if (cpu_info.has_nx) console_write("NX ");
@@ -608,13 +609,13 @@ void kernel_main(void) {
                                           acpi_lapic.local_apic_physical_address);
     }
     if (lapic_ready) {
-        console_write("Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\\n");
+        console_write("Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\n");
     } else {
         struct nova_lapic_summary lapic_report;
         nova_lapic_get_summary(&lapic_report);
         console_write("Local APIC: safely skipped; failure stage ");
         print_unsigned(lapic_report.status);
-        console_write(".\\n");
+        console_write(".\n");
     }
 
     const int pci_device_count = nova_pci_scan();
