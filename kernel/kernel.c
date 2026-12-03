@@ -10,6 +10,8 @@
 #include "nova/heap.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
+#include "nova/acpi.h"
+#include "nova/pci.h"
 
 LIMINE_REQUESTS_START_MARKER
 static volatile uint64_t limine_requests_start[] = {
@@ -32,6 +34,12 @@ static volatile struct limine_memmap_request memory_map_request LIMINE_REQUEST =
 
 static volatile struct limine_hhdm_request hhdm_request LIMINE_REQUEST = {
     .id = { LIMINE_HHDM_REQUEST_ID },
+    .revision = 0,
+    .response = NULL
+};
+
+static volatile struct limine_rsdp_request rsdp_request LIMINE_REQUEST = {
+    .id = { LIMINE_RSDP_REQUEST_ID },
     .revision = 0,
     .response = NULL
 };
@@ -197,6 +205,84 @@ static void print_heap_summary(void) {
     console_write("\n");
 }
 
+static void print_hex16(uint16_t value) {
+    print_hex_byte((uint8_t)(value >> 8));
+    print_hex_byte((uint8_t)value);
+}
+
+static void print_hex64(uint64_t value) {
+    static const char digits[] = "0123456789abcdef";
+    for (int shift = 60; shift >= 0; shift -= 4)
+        console_putc(digits[(value >> (uint32_t)shift) & 0x0fu]);
+}
+
+static void print_acpi_summary(void) {
+    struct nova_acpi_summary summary;
+    nova_acpi_get_summary(&summary);
+    if (!summary.ready) {
+        console_write("ACPI discovery: unavailable or invalid.\n");
+        return;
+    }
+    console_write("ACPI root: ");
+    console_write(summary.root_is_xsdt ? "XSDT" : "RSDT");
+    console_write("; revision: ");
+    print_unsigned(summary.revision);
+    console_write("; validated tables: ");
+    print_unsigned(summary.table_count);
+    console_write("\nMADT local APIC address: 0x");
+    print_hex64(summary.local_apic_physical_address);
+    console_write("\nEnabled local APIC entries: ");
+    print_unsigned(summary.enabled_local_apic_count);
+    console_write("; IOAPIC entries: ");
+    print_unsigned(summary.io_apic_count);
+    console_write("; interrupt overrides: ");
+    print_unsigned(summary.interrupt_source_override_count);
+    console_write("\nFADT: ");
+    console_write(summary.found_fadt ? "yes" : "no");
+    console_write("; HPET: ");
+    console_write(summary.found_hpet ? "yes" : "no");
+    console_write("; MCFG: ");
+    console_write(summary.found_mcfg ? "yes" : "no");
+    console_write("\n");
+}
+
+static void print_pci_summary(void) {
+    struct nova_pci_summary summary;
+    nova_pci_get_summary(&summary);
+    if (!summary.ready) {
+        console_write("PCI enumeration: not initialized.\n");
+        return;
+    }
+    console_write("PCI configuration mechanism #1 found ");
+    print_unsigned(summary.total_devices);
+    console_write(" functions; showing ");
+    print_unsigned(summary.stored_devices);
+    console_write(" entries");
+    if (summary.truncated) console_write(" (record list truncated)");
+    console_write("\n");
+
+    for (uint16_t i = 0; i < summary.stored_devices; ++i) {
+        const struct nova_pci_device *device = &summary.devices[i];
+        console_write("  ");
+        print_hex_byte(device->bus);
+        console_putc(':');
+        print_hex_byte(device->device);
+        console_putc('.');
+        console_putc((char)('0' + device->function));
+        console_write("  ");
+        print_hex16(device->vendor_id);
+        console_putc(':');
+        print_hex16(device->device_id);
+        console_write("  class ");
+        print_hex_byte(device->class_code);
+        console_putc(':');
+        print_hex_byte(device->subclass);
+        console_write("  prog-if ");
+        print_hex_byte(device->programming_interface);
+        console_write("\n");
+    }
+}
+
 static void print_cpu(void) {
     console_write("CPU vendor: ");
     console_write(cpu_info.vendor);
@@ -228,7 +314,14 @@ static void security_audit(void) {
     console_write("ASLR and process sandboxing: NOT IMPLEMENTED.\n");
     console_write("Network firewall: NOT ACTIVE (no network stack or NIC driver yet).\n");
     console_write("Secure-boot verification: not measured by this kernel.\n");
-    console_write("CPU flags are capabilities only; page protections are not yet enabled.\n");
+    struct nova_vmm_stats vmm_stats;
+    nova_vmm_get_stats(&vmm_stats);
+    console_write("NX page enforcement: ");
+    console_write(vmm_stats.nx_enabled ? "enabled for NOVA mappings" : "unavailable");
+    console_write("\nSupervisor write protection (CR0.WP): ");
+    console_write(vmm_stats.write_protect_enabled ? "enabled" : "unavailable");
+    console_write("\nSMEP/SMAP: detected CPU capabilities only; not enabled.\n");
+    console_write("W^X checks cover new NOVA mappings; bootloader mappings are not yet fully audited.\n");
 }
 
 static void print_help(void) {
@@ -240,6 +333,8 @@ static void print_help(void) {
     console_write("  pmm              Physical page allocator statistics\n");
     console_write("  vmm              Virtual-memory manager status\n");
     console_write("  heap             Kernel heap allocator status\n");
+    console_write("  acpi             Validated ACPI firmware tables and MADT summary\n");
+    console_write("  pci              PCI device discovery report\n");
     console_write("  vm               Virtual-machine capability report\n");
     console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
@@ -315,13 +410,15 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 0.9-dev - x86_64 kernel heap foundation\n");
+        console_write("NOVA OS 1.0-dev - ACPI and PCI discovery foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
     else if (text_equal(command, "PMM")) print_pmm_summary();
     else if (text_equal(command, "VMM")) print_vmm_summary();
     else if (text_equal(command, "HEAP")) print_heap_summary();
+    else if (text_equal(command, "ACPI")) print_acpi_summary();
+    else if (text_equal(command, "PCI")) print_pci_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -438,15 +535,18 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 0.9-dev\n");
+    console_write("\nNOVA OS 1.0-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
     console_write(memory_map_request.response != NULL ? "Bootloader memory map: received.\n" : "Bootloader memory map: unavailable.\n");
     console_write(pmm_probe_ok ? "Physical page allocator: zero-page, release, reuse and double-free rejection verified.\n" : "Physical page allocator: unavailable or failed verification.\n");
+    int vmm_ready = 0;
     int vmm_probe_ok = 0;
     const uint64_t vmm_test_virtual = 0x0000400000000000ull;
-    if (pmm_ready && hhdm != NULL && nova_vmm_init(hhdm->offset)) {
+    if (pmm_ready && hhdm != NULL)
+        vmm_ready = nova_vmm_init(hhdm->offset);
+    if (vmm_ready) {
         void *test_page = nova_pmm_alloc_page();
         if (test_page != NULL) {
             const uint64_t test_physical =
@@ -475,6 +575,24 @@ void kernel_main(void) {
         }
     }
     console_write(vmm_probe_ok ? "Virtual-memory mapper: map, write, translate, NX and unmap verified.\n" : "Virtual-memory mapper: unavailable or failed verification.\n");
+    int acpi_ready = 0;
+    if (vmm_ready && rsdp_request.response != NULL)
+        acpi_ready = nova_acpi_init(rsdp_request.response->address);
+    const int pci_device_count = nova_pci_scan();
+    int acpi_madt_ready = 0;
+    if (acpi_ready) {
+        struct nova_acpi_summary acpi_report;
+        nova_acpi_get_summary(&acpi_report);
+        acpi_madt_ready = acpi_report.found_madt;
+    }
+    console_write(acpi_madt_ready ? "ACPI: RSDP/root checksums valid; MADT found.\n" :
+        (acpi_ready ? "ACPI: root tables valid; MADT not found.\n" :
+                      "ACPI: unavailable or invalid; continuing without firmware tables.\n"));
+    if (pci_device_count > 0)
+        console_write("PCI: configuration mechanism #1 enumerated device functions.\n");
+    else
+        console_write("PCI: no configuration-space devices found.\n");
+
     int heap_probe_ok = 0;
     if (vmm_probe_ok && nova_heap_init(hhdm->offset)) {
         uint8_t *first = (uint8_t *)nova_heap_alloc(128u);

@@ -1,13 +1,19 @@
 # Build status
 
-## v0.9 GDT/TSS/IST fault-foundation milestone
+## v1.0 ACPI/PCI discovery milestone
 
-The kernel installs a dedicated GDT with 64-bit kernel code/data descriptors and a 64-bit TSS. The TSS uses the boot stack as RSP0 and provides separate 16 KiB IST stacks for double faults, NMIs and page faults. The GDT loader reloads CS and data selectors, loads TR and hands over to the new IDT; the kernel verifies CS=0x08, TR=0x18 and the IDTR base/limit.
+The kernel requests the Limine RSDP response. With the project's current base revision 3, the returned RSDP address is physical; ACPI tables are not assumed to be present in the HHDM. NOVA maps each source page into a temporary read-only, NX virtual slot, copies it, then removes the mapping.
 
-The page-fault handler reports CR2 and decodes common access and protection bits. GitHub Actions host tests validate TSS descriptor packing and vector-to-IST assignment. QEMU runs the normal boot path and a separate fault-injection ISO that deliberately writes to an unmapped canonical address; the test requires the IST3 diagnostic, CR2 output and a not-present cause.
+The ACPI parser validates RSDP checksums and length, selects XSDT when a valid extended RSDP is available or falls back to RSDT, validates table headers/checksums and inspects MADT entries for enabled local APICs, IOAPICs and interrupt-source overrides. FADT, HPET and MCFG table presence is reported.
 
-This still does not enable ring-3 applications. A dedicated double-fault injection test, APIC/IOAPIC, SMP and per-CPU stacks remain outstanding. The GDT/TSS is a privilege-transition prerequisite, not proof that user-mode isolation or security is ready.
+The PCI enumerator performs read-only configuration mechanism #1 accesses across 256 buses, records BDF/vendor/device/class information and retains up to 32 device records for shell output. It does not configure resources or initialize devices.
+
+Host CI adds RSDP/SDT checksum and bounds tests plus PCI configuration decoding tests. QEMU BIOS CI must observe a validated ACPI MADT and at least one enumerated PCI function.
+
+## Scope not completed
+
+No AML interpreter, APIC/IOAPIC programming, PCIe ECAM, bridge resource allocation, DMA policy, storage/USB/input/display/network drivers, block layer or filesystem exists yet. The discovery milestone is not a device-driver milestone.
 
 ## Release discipline
 
-Do not begin Oracle VirtualBox acceptance testing until every required release item in `docs/RELEASE-GATE.md` has implementation and passing test evidence. A successful compile is not a boot test. A QEMU test is not a physical-device test. A VirtualBox test on one host is not proof of support for every processor.
+Do not begin Oracle VirtualBox acceptance testing until every required release item in `docs/RELEASE-GATE.md` has implementation and passing test evidence. A successful compile is not a boot test. A QEMU test is not a physical-device test.
