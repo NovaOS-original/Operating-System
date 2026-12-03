@@ -19,7 +19,9 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Deliberate double-fault injection and broader interrupt/fault-injection tests.
 
 ## OS services
-- [ ] ACPI/PCI discovery and stable drivers for required storage, USB, keyboard, pointer, display and audio devices.
+- [x] ACPI RSDP/SDT checksum validation and MADT topology discovery.
+- [x] Read-only PCI mechanism #1 enumeration (no BAR assignment or bus mastering).
+- [ ] PCIe ECAM, bridge resource management, APIC/IOAPIC setup and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
 - [ ] VFS, read/write filesystem, mount policy, file permissions and crash-safe behavior.
 - [ ] Ring-3 userspace, syscall ABI, scheduler, processes, threads and isolation.
 - [ ] Init/service manager, user accounts, login/session handling and persistent configuration.
@@ -49,4 +51,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. The v0.9 kernel has a bitmap-backed physical allocator, an initial single-address-space virtual mapper, a bounded single-kernel heap, and GDT/TSS/IST fault foundations. APIC/SMP, complete memory lifecycle, device/storage, userspace, networking, compatibility and desktop gates remain open.
+A checkbox is complete only when code exists and tests prove it. The v1.0 kernel adds bounded ACPI table validation/MADT reporting and read-only PCI configuration discovery. These are not drivers. APIC/SMP, PCIe ECAM/bridge resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.

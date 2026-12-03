@@ -35,11 +35,17 @@
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
 - [ ] Fault-safe copy between kernel and future user address spaces
 
-## M4 — Devices and storage
-- [ ] ACPI and PCI discovery
+## M4 — Firmware, buses, devices and storage
+- [x] Limine RSDP discovery with physical-address handling for base revision 3
+- [x] RSDP and RSDT/XSDT checksum and length validation
+- [x] MADT local-APIC/IOAPIC topology discovery; FADT/HPET/MCFG presence reporting
+- [x] Read-only PCI configuration mechanism #1 enumeration across all 256 buses
+- [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
+- [ ] ACPI namespace/AML interpreter and power-management interfaces
+- [ ] Local APIC/IOAPIC driver and interrupt routing
 - [ ] Keyboard/mouse, display and block-device drivers
 - [ ] VFS and initial read-only filesystem
-- [ ] Writable filesystem and mount permissions
+- [ ] Writable filesystem, mount permissions and crash-safe writes
 
 ## M5 — Userspace and execution
 - [ ] Ring 3 transition and syscall ABI
@@ -64,4 +70,4 @@
 - [ ] Documented macOS VM/emulation constraints
 - [ ] AArch64 and RISC-V 64 ports with architecture-specific CI
 
-A checkbox is complete only when implementation and reproducible verification evidence exist. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.
+A checkbox is complete only when implementation and reproducible verification evidence exist. Discovery code is not a device driver. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.

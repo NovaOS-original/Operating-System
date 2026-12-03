@@ -93,4 +93,18 @@ struct limine_hhdm_request {
     struct limine_hhdm_response *response;
 };
 
+#define LIMINE_RSDP_REQUEST_ID \
+    LIMINE_COMMON_MAGIC, 0xc5e77b6b397e7b43, 0x27637845accdcf3c
+
+struct limine_rsdp_response {
+    uint64_t revision;
+    uint64_t address; /* Physical address under Limine base revision 3. */
+};
+
+struct limine_rsdp_request {
+    uint64_t id[4];
+    uint64_t revision;
+    struct limine_rsdp_response *response;
+};
+
 #endif

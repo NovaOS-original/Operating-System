@@ -3,33 +3,32 @@
 ## Implemented in the current development milestones
 
 - Freestanding x86_64 build with separate executable, read-only and writable linker segments.
-- CPUID detection for NX, SMEP and SMAP capabilities.
-- Kernel GDT, 64-bit TSS and IDT with dedicated IST stacks for double faults, NMIs and page faults.
-- Page-fault diagnostics decode CR2 and common x86 page-fault error bits; QEMU deliberately triggers a page fault to test the IST3 path.
-- Fatal exception reporting, legacy PIC remapping and PIT timer.
-- Bitmap ownership tracking for physical frames, limited to usable Limine memory-map ranges; invalid and double frees are rejected.
-- Initial four-level virtual mapper with EFER.NXE and CR0.WP enabled.
-- New mapping API rejects W+X combinations and uses NX for non-executable mappings.
-- Bounded kernel heap with 16-byte alignment, overflow-safe request rounding, invalid/double-free rejection and block coalescing.
+- Kernel GDT, 64-bit TSS, IDT and IST stacks for double faults, NMIs and page faults.
+- Page-fault CR2/cause diagnostics and QEMU IST3 fault injection.
+- Bitmap ownership tracking for physical frames, restricted to usable Limine memory-map ranges; invalid and double frees are rejected.
+- Four-level virtual mapper with EFER.NXE and CR0.WP enabled; the new mapping API rejects W+X.
+- Bounded kernel heap with alignment, coalescing, growth and invalid/double-free rejection.
+- ACPI RSDP/SDT checksum and bounds validation through temporary read-only, NX mappings.
+- Read-only PCI configuration-space discovery; the scanner does not configure BARs or enable bus mastering.
 
-These changes improve fault containment and memory-management foundations but do not constitute a hardened OS. There is no ring-3 boundary, process isolation, APIC/SMP synchronization, complete page-table audit, guard-page policy, safe user-pointer handling or independent security review. The double-fault IST path is installed but does not yet have a deliberate double-fault injection test.
+These are foundations, not a hardened security model. NX and CR0.WP are enabled through the current mapper, but all bootloader-provided mappings have not been audited for W^X. SMEP/SMAP are detected but remain disabled. There is no ring-3 boundary, process isolation, APIC/SMP synchronization, DMA isolation policy, active firewall or independent security review.
 
 ## Required before describing NOVA as hardened
 
-1. Dedicated double-fault and broader exception/fault-injection tests, GDT/TSS/IST audit and complete page-fault recovery/diagnostics.
+1. Dedicated double-fault and broader exception/fault-injection tests.
 2. APIC/IOAPIC, SMP-safe interrupt routing, PMM/heap/page-table locks and per-CPU stacks.
 3. Complete page-table lifecycle, address-space management, W^X audit of all mappings, guard pages and kernel heap hardening.
-4. Validate copy-on-user and system-call pointer checking before enabling user applications.
-5. Enable SMEP/SMAP only after correct page-table and exception handling exists; validate behavior in QEMU and hardware.
+4. DMA/IOMMU isolation before enabling bus mastering or DMA-capable drivers.
+5. Validate copy-on-user and system-call pointer checking before enabling user applications.
 6. Ring-3 userspace, syscall validation, process isolation, per-process address spaces and least-privilege capabilities.
 7. Signed boot and update chain, key rotation, rollback protection and reproducible build verification.
-8. Driver isolation where feasible; DMA/IOMMU policy; secure device discovery.
+8. Driver isolation where feasible and secure device discovery.
 9. Filesystem permissions, safe mount defaults, package signatures and a security update process.
-10. NIC drivers, network segmentation, a stateful firewall, TLS certificate validation and auditable policy rules.
+10. NIC drivers, network segmentation, stateful firewall, TLS certificate validation and auditable policy rules.
 11. Fuzzing, static analysis, sanitizers in host-side tests and independent security review.
 
 Do not store secrets or use this kernel for sensitive workloads.
 
 ## Terminal tools
 
-Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm` and `memory` (physical allocator statistics), `vmm` (current page-table and permission status), `heap` (kernel heap statistics), `netcheck` and `firewall` (readiness reports only).
+Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm`, `vmm`, `heap`, `acpi` (validated firmware table report) and `pci` (read-only configuration-space enumeration). `netcheck` and `firewall` remain readiness reports only.
