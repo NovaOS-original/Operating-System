@@ -12,7 +12,7 @@ endif
 
 CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables \
-          -fno-unwind-tables $(ARCH_FLAGS) -Iinclude
+          -fno-unwind-tables $(ARCH_FLAGS) -Iinclude $(EXTRA_CFLAGS)
 LDFLAGS := -nostdlib -z max-page-size=0x1000 -T linker.ld
 BUILD := build
 KERNEL := $(BUILD)/kernel.elf
@@ -20,10 +20,10 @@ ISO := $(BUILD)/novaos.iso
 LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
-SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c
-OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o
+SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c kernel/gdt_policy.c
+OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o
 
-.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host
+.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso
 all: iso
 
 info:
@@ -44,6 +44,12 @@ $(BUILD)/%.o: kernel/%.c | $(BUILD)
 $(BUILD)/entry.o: kernel/entry.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/gdt_runtime.o: kernel/gdt.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/gdt.o: kernel/gdt.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/interrupt_controller.o: kernel/interrupts.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -61,6 +67,8 @@ test-host: | $(BUILD)
 	$(BUILD)/vmm-policy-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/heap_policy.c tests/heap_policy_test.c -o $(BUILD)/heap-policy-test
 	$(BUILD)/heap-policy-test
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/gdt_policy.c tests/gdt_policy_test.c -o $(BUILD)/gdt-policy-test
+	$(BUILD)/gdt-policy-test
 
 $(KERNEL): $(OBJECTS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
@@ -105,3 +113,7 @@ debug: iso
 
 clean:
 	rm -rf $(BUILD)
+
+# Build a separate ISO that deliberately faults after the new IDT/TSS are live.
+pagefault-test-iso:
+	$(MAKE) BUILD=build-pagefault EXTRA_CFLAGS=-DNOVA_TEST_PAGE_FAULT iso

@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "nova/interrupts.h"
+#include "nova/gdt.h"
 #include "nova/serial.h"
 
 #define IDT_ENTRIES 256u
@@ -41,31 +42,23 @@ static inline void outb(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
 }
 
-static inline uint16_t read_cs(void) {
-    uint16_t selector;
-    __asm__ volatile ("mov %%cs, %0" : "=r"(selector));
-    return selector;
+static inline uint8_t inb(uint16_t port) {
+    uint8_t value;
+    __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
 }
 
 static void io_wait(void) { outb(0x80, 0); }
 
-static void set_gate(uint8_t vector, uintptr_t handler, uint16_t selector) {
+static void set_gate(uint8_t vector, uintptr_t handler, uint16_t selector, uint8_t ist) {
     struct idt_entry *entry = &idt[vector];
     entry->offset_low = (uint16_t)(handler & 0xffffu);
     entry->selector = selector;
-    entry->ist = 0;
+    entry->ist = (uint8_t)(ist & 0x07u);
     entry->attributes = 0x8eu; /* present, ring 0, 64-bit interrupt gate */
     entry->offset_middle = (uint16_t)((handler >> 16) & 0xffffu);
     entry->offset_high = (uint32_t)((handler >> 32) & 0xffffffffu);
     entry->reserved = 0;
-}
-
-static void load_idt(void) {
-    struct idt_pointer pointer = {
-        .limit = (uint16_t)(sizeof(idt) - 1u),
-        .base = (uint64_t)(uintptr_t)&idt[0]
-    };
-    __asm__ volatile ("lidt %0" : : "m"(pointer));
 }
 
 static void pic_remap_and_mask(void) {
@@ -108,6 +101,37 @@ static void fatal_exception(const struct interrupt_frame *frame) {
     write_hex64(frame->error_code);
     nova_serial_write(" rip=0x");
     write_hex64(frame->rip);
+
+    if (frame->vector == 8u) {
+        nova_serial_write("\nDouble fault: dedicated IST1 stack was selected.");
+    } else if (frame->vector == 2u) {
+        nova_serial_write("\nNon-maskable interrupt: dedicated IST2 stack was selected.");
+    } else if (frame->vector == 14u) {
+        uint64_t fault_address = 0;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(fault_address));
+        nova_serial_write("\nPage fault: dedicated IST3 stack was selected.");
+        nova_serial_write("\nPage-fault address (CR2): 0x");
+        write_hex64(fault_address);
+        nova_serial_write("\nPage-fault cause: ");
+        nova_serial_write((frame->error_code & 1u) ? "protection violation" : "page not present");
+        if ((frame->error_code & (1u << 1)) != 0)
+            nova_serial_write(", write access");
+        else
+            nova_serial_write(", read access");
+        if ((frame->error_code & (1u << 2)) != 0)
+            nova_serial_write(", user-mode access");
+        else
+            nova_serial_write(", supervisor access");
+        if ((frame->error_code & (1u << 3)) != 0)
+            nova_serial_write(", reserved page-table bit");
+        if ((frame->error_code & (1u << 4)) != 0)
+            nova_serial_write(", instruction fetch");
+        if ((frame->error_code & (1u << 5)) != 0)
+            nova_serial_write(", protection-key violation");
+        if ((frame->error_code & (1u << 6)) != 0)
+            nova_serial_write(", shadow-stack access");
+    }
+
     nova_serial_write("\nSystem halted to prevent continued execution after a CPU fault.\n");
     for (;;) __asm__ volatile ("cli; hlt");
 }
@@ -132,15 +156,37 @@ void nova_interrupt_dispatch(struct interrupt_frame *frame) {
 }
 
 void nova_interrupt_init(void) {
-    const uint16_t code_selector = read_cs();
-    for (uint32_t vector = 0; vector < IDT_ENTRIES; ++vector)
-        set_gate((uint8_t)vector, (uintptr_t)isr255, code_selector);
-    for (uint32_t vector = 0; vector < 48u; ++vector)
-        set_gate((uint8_t)vector, (uintptr_t)nova_isr_stub_table[vector], code_selector);
+    __asm__ volatile ("cli" : : : "memory");
 
-    load_idt();
+    /* Keep NMIs masked only while the new GDT, TSS and IDT are handed over. */
+    const uint8_t saved_cmos_index = inb(0x70u);
+    outb(0x70u, (uint8_t)(saved_cmos_index | 0x80u));
+
+    const uint16_t code_selector = 0x08u;
+    for (uint32_t vector = 0; vector < IDT_ENTRIES; ++vector) {
+        const uint8_t ist = nova_gdt_ist_for_vector((uint8_t)vector);
+        set_gate((uint8_t)vector, (uintptr_t)isr255, code_selector, ist);
+    }
+    for (uint32_t vector = 0; vector < 48u; ++vector) {
+        const uint8_t ist = nova_gdt_ist_for_vector((uint8_t)vector);
+        set_gate((uint8_t)vector, (uintptr_t)nova_isr_stub_table[vector],
+                 code_selector, ist);
+    }
+
+    const struct idt_pointer idtr = {
+        .limit = (uint16_t)(sizeof(idt) - 1u),
+        .base = (uint64_t)(uintptr_t)&idt[0]
+    };
+    if (!nova_gdt_init(idtr.base, idtr.limit)) {
+        nova_serial_write("NOVA FATAL: GDT/TSS/IDT initialization failed.\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* New IDT and IST stacks are live before NMI delivery is restored. */
+    outb(0x70u, saved_cmos_index);
     pic_remap_and_mask();
     pit_init();
+    nova_serial_write("GDT/TSS: loaded (CS=0x08, TR=0x18); DF/NMI/PF IST stacks ready.\n");
     __asm__ volatile ("sti" : : : "memory");
 }
 

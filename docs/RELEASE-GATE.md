@@ -6,13 +6,17 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Document the exact supported x86_64 CPU baseline and required extensions.
 - [ ] Complete separate architecture ports and CI for any additional promised target (AArch64, RISC-V 64, etc.). Do not advertise "all processors".
 - [ ] Verify BIOS and UEFI boot paths; recovery and panic behavior must be deterministic.
-- [ ] Complete GDT/TSS, IDT, APIC/IOAPIC, SMP and per-CPU interrupt stacks.
+- [x] Kernel GDT/TSS and 256-entry IDT with IST1/IST2/IST3 for double fault, NMI and page fault.
+- [ ] APIC/IOAPIC, SMP and per-CPU interrupt stacks.
 
 ## Memory and reliability
 - [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
-- [ ] Virtual-memory manager with permission enforcement, NX and W^X.
-- [ ] Kernel heap, allocation-failure behavior, guard pages and fuzz/property tests.
-- [ ] Page-fault and double-fault diagnostics; interrupt/fault injection tests.
+- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.
+- [ ] Complete address-space lifecycle, page-table reclamation and audit of every existing mapping.
+- [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
+- [ ] Heap guard pages, SMP locking, corruption hardening, fuzz/property tests and process arenas.
+- [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
+- [ ] Deliberate double-fault injection and broader interrupt/fault-injection tests.
 
 ## OS services
 - [ ] ACPI/PCI discovery and stable drivers for required storage, USB, keyboard, pointer, display and audio devices.
@@ -45,4 +49,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. The v0.8 kernel has a bitmap-backed physical allocator, an initial single-address-space virtual mapper and a bounded single-kernel heap, but the complete memory-management, device, storage, userspace, networking, compatibility and desktop gates remain open.
+A checkbox is complete only when code exists and tests prove it. The v0.9 kernel has a bitmap-backed physical allocator, an initial single-address-space virtual mapper, a bounded single-kernel heap, and GDT/TSS/IST fault foundations. APIC/SMP, complete memory lifecycle, device/storage, userspace, networking, compatibility and desktop gates remain open.

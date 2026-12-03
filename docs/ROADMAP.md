@@ -11,13 +11,16 @@
 - [x] CI build and QEMU BIOS boot smoke test
 
 ## M2 — CPU and fault foundations
-- [ ] GDT/TSS (needed before privilege transitions)
-- [x] 256-entry IDT and exception/legacy IRQ stubs
+- [x] Kernel GDT code/data descriptors and 64-bit TSS
+- [x] TSS RSP0 and dedicated IST1 double-fault, IST2 NMI and IST3 page-fault stacks
+- [x] 256-entry IDT handed over with the new GDT
 - [x] Fatal CPU exception diagnostics over serial
+- [x] Page-fault CR2 and access-cause diagnostics
+- [x] QEMU page-fault injection test for the IST3 diagnostic path
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
+- [ ] Dedicated double-fault injection test
 - [ ] Local APIC/IOAPIC and SMP discovery/per-CPU interrupt stacks
-- [ ] IST-backed double-fault stack and detailed page-fault diagnostics
 
 ## M3 — Memory management
 - [x] Physical page allocator restricted to USABLE ranges
@@ -27,7 +30,6 @@
 - [x] Map, translate, unmap and local TLB invalidation
 - [x] NXE and CR0.WP enablement; reject W+X on new mappings
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
-- [x] QEMU test for mapping and heap growth, reuse and invalid/double-free checks
 - [ ] Page-table-page reclamation and virtual address-space lifecycle
 - [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
@@ -40,7 +42,7 @@
 - [ ] Writable filesystem and mount permissions
 
 ## M5 — Userspace and execution
-- [ ] Ring 3 transition, GDT/TSS and syscall ABI
+- [ ] Ring 3 transition and syscall ABI
 - [ ] Scheduler, process isolation and capabilities
 - [ ] ELF64 loader, dynamic linking and init process
 - [ ] Persistent shell and terminal applications
