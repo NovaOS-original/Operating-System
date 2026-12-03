@@ -12,7 +12,7 @@ endif
 
 CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables \
-          -fno-unwind-tables $(ARCH_FLAGS) -Iinclude
+          -fno-unwind-tables $(ARCH_FLAGS) -Iinclude $(EXTRA_CFLAGS)
 LDFLAGS := -nostdlib -z max-page-size=0x1000 -T linker.ld
 BUILD := build
 KERNEL := $(BUILD)/kernel.elf
@@ -116,4 +116,4 @@ clean:
 
 # Build a separate ISO that deliberately faults after the new IDT/TSS are live.
 pagefault-test-iso:
-	$(MAKE) BUILD=build-pagefault CFLAGS="$(CFLAGS) -DNOVA_TEST_PAGE_FAULT" iso
+	$(MAKE) BUILD=build-pagefault EXTRA_CFLAGS=-DNOVA_TEST_PAGE_FAULT iso
