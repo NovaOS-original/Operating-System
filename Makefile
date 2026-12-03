@@ -20,8 +20,8 @@ ISO := $(BUILD)/novaos.iso
 LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
-SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c kernel/gdt.c kernel/gdt_policy.c
-OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt.o
+SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c kernel/gdt_policy.c
+OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o
 
 .PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso
 all: iso
@@ -42,6 +42,9 @@ $(BUILD)/%.o: kernel/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/entry.o: kernel/entry.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/gdt_runtime.o: kernel/gdt.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/gdt.o: kernel/gdt.S | $(BUILD)
