@@ -30,3 +30,22 @@ uint32_t nova_lapic_enable_svr(uint32_t current_value,
     return (current_value & ~UINT32_C(0x1ff)) |
            (uint32_t)spurious_vector | (UINT32_C(1) << 8);
 }
+
+int nova_lapic_timer_calibrate_count(uint32_t elapsed_count,
+                                     uint32_t reference_ticks,
+                                     uint32_t reference_hz,
+                                     uint32_t target_hz,
+                                     uint32_t *initial_count) {
+    if (elapsed_count == 0u || reference_ticks == 0u ||
+        reference_hz == 0u || target_hz == 0u || initial_count == NULL)
+        return 0;
+
+    const uint64_t numerator = (uint64_t)elapsed_count * reference_hz;
+    const uint64_t denominator = (uint64_t)reference_ticks * target_hz;
+    if (denominator == 0u) return 0;
+
+    const uint64_t reload = numerator / denominator;
+    if (reload == 0u || reload > UINT32_MAX) return 0;
+    *initial_count = (uint32_t)reload;
+    return 1;
+}

@@ -20,7 +20,7 @@
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
 - [ ] Dedicated double-fault injection test
-- [ ] APIC timer, device interrupt delivery and SMP interrupt setup
+- [ ] IOAPIC device interrupt delivery, selected EOI routing and SMP interrupt setup
 
 ## M3 — Memory management
 - [x] Physical page allocator restricted to USABLE ranges
@@ -47,8 +47,9 @@
 - [x] IOAPIC UC MMIO mapping and controller ID/version validation
 - [x] IOAPIC GSI-range and overlap validation
 - [x] Every available IOAPIC redirection entry set to masked state, preserving its other route fields
+- [x] PIT-calibrated periodic local APIC timer and dedicated vector 0x40 handler with local APIC EOI
 - [ ] Program validated ISA interrupt-source overrides and select interrupt destinations
-- [ ] APIC timer and controlled device IRQ delivery with EOI tests
+- [ ] Enable and test selected IOAPIC device routes with controlled EOI handling
 - [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
 - [ ] ACPI namespace/AML interpreter and power-management interfaces
 - [ ] SMP discovery, per-CPU interrupt routing and synchronization
@@ -79,4 +80,4 @@
 - [ ] Documented macOS VM/emulation constraints
 - [ ] AArch64 and RISC-V 64 ports with architecture-specific CI
 
-A checkbox is complete only when implementation and reproducible verification evidence exist. Discovery code is not a device driver. The IOAPIC milestone configures no unmasked device routes. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.
+A checkbox is complete only when implementation and reproducible verification evidence exist. The APIC timer is local to the current processor; this does not enable device IRQs. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.

@@ -304,7 +304,17 @@ static void print_lapic_summary(void) {
     print_hex_byte((uint8_t)(summary.version & 0xffu));
     console_write("; physical base 0x");
     print_hex64(summary.physical_base);
-    console_write("; NOVA has not configured IOAPIC routes.\n");
+    console_write("; local timer: ");
+    if (summary.timer_ready) {
+        print_unsigned(summary.timer_frequency_hz);
+        console_write(" Hz, initial count ");
+        print_unsigned(summary.timer_initial_count);
+    } else {
+        console_write("not ready (status ");
+        print_unsigned(summary.timer_status);
+        console_putc(')');
+    }
+    console_write("; IOAPIC routes are masked.\n");
 }
 
 static void print_ioapic_summary(void) {
@@ -471,7 +481,7 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 1.2-dev - IOAPIC masked-routing foundation\n");
+        console_write("NOVA OS 1.3-dev - APIC timer foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
@@ -598,7 +608,7 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 1.2-dev\n");
+    console_write("\nNOVA OS 1.3-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
@@ -675,6 +685,29 @@ void kernel_main(void) {
         console_write("IOAPIC safely skipped; failure stage ");
         print_unsigned(ioapic_report.status);
         console_write(".\n");
+    }
+
+    int apic_timer_ready = 0;
+    if (lapic_ready)
+        apic_timer_ready = nova_lapic_timer_init(100u);
+    if (apic_timer_ready) {
+        const uint64_t start_apic_ticks = nova_apic_timer_ticks();
+        const uint64_t start_pit_ticks = nova_timer_ticks();
+        while ((nova_apic_timer_ticks() - start_apic_ticks) < 2u &&
+               (nova_timer_ticks() - start_pit_ticks) < 20u)
+            __asm__ volatile ("hlt");
+        apic_timer_ready =
+            (nova_apic_timer_ticks() - start_apic_ticks) >= 2u;
+        if (!apic_timer_ready) nova_lapic_timer_stop();
+    }
+    if (apic_timer_ready) {
+        console_write("Local APIC timer: 100 Hz periodic; two ticks verified.\n");
+    } else {
+        struct nova_lapic_summary timer_report;
+        nova_lapic_get_summary(&timer_report);
+        console_write("Local APIC timer: unavailable; failure stage ");
+        print_unsigned(timer_report.timer_status);
+        console_write("; PIT remains active.\n");
     }
 
     const int pci_device_count = nova_pci_scan();

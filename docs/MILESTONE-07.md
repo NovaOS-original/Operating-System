@@ -1,21 +1,25 @@
-# Milestone 07 — GDT, TSS, IST and page-fault diagnostics
+# Milestone 07 — PIT-calibrated local APIC timer
 
-## Implementation
+## Calibration and timer programming
+- Keep the existing 100 Hz PIT reference and PIC IRQ0 fallback active.
+- Synchronize the APIC timer counter start to a PIT tick edge.
+- Measure the xAPIC current-count decrement over five PIT intervals.
+- Derive the APIC periodic initial count for the requested frequency with overflow and zero-input checks.
+- Program divide-by-16, periodic LVT timer mode and dedicated IDT vector 0x40.
+- Leave IOAPIC routes masked and do not enable a device interrupt.
 
-- Dedicated x86_64 GDT with null, ring-0 64-bit code, ring-0 data and 64-bit TSS descriptors.
-- RSP0 initialized to the top of the kernel boot stack.
-- Separate 16 KiB TSS IST stacks for double fault (IST1), NMI (IST2) and page fault (IST3).
-- IDT gates 8, 2 and 14 use their matching IST indexes.
-- GDT loader reloads CS, DS, ES, SS, FS and GS, loads TR and loads the new IDT before NMI delivery is restored.
-- Verify CS selector, TR selector and loaded IDTR base/limit.
-- Page-fault diagnostics read CR2 and decode present/protection, write/read, user/supervisor, reserved-bit, instruction-fetch, protection-key and shadow-stack flags.
-- QEMU fault-injection build deliberately accesses an unmapped canonical virtual address and checks IST3/CR2/cause output.
-- Host tests validate the 64-bit TSS descriptor layout and IST index assignment.
+## Interrupt dispatch
+- Install an ISR stub and IDT gate for vector 0x40.
+- Increment a dedicated APIC timer tick counter.
+- Write the local APIC EOI register for each APIC timer tick.
+- Keep the separate spurious vector 0xff behavior unchanged (no EOI).
+- Provide a safe stop operation which masks the timer if delivery verification fails.
 
-## Deliberate limitations
+## Verification
+- Host tests for calibration arithmetic, invalid inputs and 32-bit reload overflow.
+- QEMU Q35 BIOS boot must observe two delivered 100 Hz APIC timer interrupts after calibration.
+- PIT fallback must continue operating throughout APIC calibration and boot verification.
+- Existing ACPI/MADT, PCI, IOAPIC-all-masked, PAT/MMIO, PMM, VMM, heap, GDT/TSS/IST and page-fault injection checks remain mandatory.
 
-- Ring 3 and user process transitions are not enabled.
-- RSP0 is configured for the single kernel stack; there is no scheduler or per-thread kernel stack lifecycle.
-- APIC/IOAPIC and SMP are not implemented.
-- Double-fault IST is installed, but deliberate double-fault injection is still pending.
-- IST stacks have no guard pages or canaries.
+## Not part of this milestone
+No IOAPIC device route is unmasked, no ISA interrupt-source override is programmed, and no keyboard, network or storage interrupt is delivered. IPI/SMP, PCIe ECAM, device drivers, filesystems, userspace, application compatibility and desktop remain separate work.

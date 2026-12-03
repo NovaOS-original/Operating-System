@@ -1,20 +1,18 @@
 # Build status
 
-## v1.2 IOAPIC discovery and masked-routing foundation
+## v1.3 periodic local APIC timer foundation
 
-The ACPI MADT decoder now retains bounded IOAPIC records (hardware ID, physical MMIO address and GSI base) and ISA interrupt-source overrides. It validates entry lengths, the table checksum, and supported fields before publishing the topology. If record or override arrays are truncated, IOAPIC initialization fails closed.
+The local APIC timer is programmed with divide-by-16 and calibrated against five 100 Hz PIT tick intervals. Calibration synchronizes the APIC counter start to a PIT tick edge, reads the APIC current count after the reference interval, and derives the reload count for the requested frequency. The timer uses periodic mode and IDT vector 0x40.
 
-For each controller, the kernel checks the xAPIC is ready, the physical address is aligned and within the xAPIC MMIO range, no conflicting HHDM cache alias exists, and the page mapper can supply a verified UC mapping. It reads the IOAPIC ID and version, validates the redirection count and GSI range, and rejects overlapping GSI ranges.
-
-After validating all controllers, NOVA sets the mask bit in every redirection entry. It preserves existing vector, delivery and destination fields, verifies the masked bit and high-word readback, and does not unmask any route. The 8259 PIC/PIT remains the active timer path. ISA source override flags are decoded/validated only; they are not yet applied to IOAPIC routes.
+The IDT has a dedicated timer stub. Its dispatch path increments a separate APIC tick counter and writes the local APIC EOI register. The existing PIC/PIT timer continues running as the reference and fallback. At boot, NOVA waits for two APIC timer interrupts with a bounded timeout; if delivery fails, it masks the APIC timer and keeps the PIT path active.
 
 ## Verification
 
-Host tests cover ACPI RSDP/SDT and MADT checksums/bounds, MADT IOAPIC/override decoding, IOAPIC version/GSI range overlap, register-mask encoding and ISA override validation. QEMU Q35 BIOS CI must report successful local xAPIC initialization and that all available IOAPIC redirection entries are masked. Existing SHA-256, PMM, VMM/PAT, heap, GDT/TSS/IST and page-fault tests remain mandatory.
+Host tests cover the calibration arithmetic, zero/invalid inputs and overflow. QEMU Q35 BIOS CI must observe the local APIC timer boot marker after two delivered timer ticks. Existing ACPI/MADT, PCI, IOAPIC-all-masked, PAT/MMIO, PMM, VMM, heap, GDT/TSS/IST and page-fault injection checks remain mandatory.
 
 ## Scope not completed
 
-No unmasked device IRQ, APIC timer, interrupt-source override programming, IPI, SMP, PCIe ECAM, bridge resource allocation, storage/USB/input/display/network drivers, block layer, VFS/filesystem, userspace or desktop exists yet. This milestone does not make NOVA a complete interrupt-controller or device-driver subsystem.
+The APIC timer is not device interrupt routing. No ISA source override is programmed, no IOAPIC route is unmasked, and no keyboard/network/storage device interrupt is delivered. IPI, SMP, PCIe ECAM, device drivers, storage/USB/input/display/network drivers, filesystems, userspace or desktop remain incomplete.
 
 ## Release discipline
 

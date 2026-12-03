@@ -3,12 +3,24 @@
 #include "nova/acpi.h"
 #include "nova/lapic.h"
 #include "nova/vmm.h"
+#include "nova/interrupts.h"
 
 #define IA32_APIC_BASE_MSR 0x1bu
 #define IA32_APIC_BASE_ENABLE (UINT64_C(1) << 11)
 #define IA32_APIC_BASE_X2APIC (UINT64_C(1) << 10)
 #define APIC_ID_REGISTER 0x020u
 #define APIC_VERSION_REGISTER 0x030u
+#define APIC_EOI_REGISTER 0x0b0u
+#define APIC_LVT_TIMER_REGISTER 0x320u
+#define APIC_TIMER_INITIAL_COUNT_REGISTER 0x380u
+#define APIC_TIMER_CURRENT_COUNT_REGISTER 0x390u
+#define APIC_TIMER_DIVIDE_CONFIG_REGISTER 0x3e0u
+#define APIC_TIMER_VECTOR 0x40u
+#define APIC_TIMER_MASKED (1u << 16)
+#define APIC_TIMER_PERIODIC (1u << 17)
+#define APIC_TIMER_DIVIDE_BY_16 0x03u
+#define APIC_TIMER_REFERENCE_TICKS 5u
+#define APIC_TIMER_REFERENCE_HZ 100u
 #define APIC_SPURIOUS_REGISTER 0x0f0u
 #define APIC_SW_ENABLE (1u << 8)
 #define APIC_SPURIOUS_VECTOR 0xffu
@@ -175,6 +187,85 @@ int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base) {
     lapic_summary.x2apic_mode = 0u;
     lapic_summary.status = NOVA_LAPIC_READY;
     return 1;
+}
+
+int nova_lapic_timer_init(uint32_t frequency_hz) {
+    if (!lapic_summary.enabled || lapic_summary.status != NOVA_LAPIC_READY)
+        return 0;
+    if (frequency_hz == 0u || frequency_hz > 10000u) {
+        lapic_summary.timer_status = NOVA_LAPIC_TIMER_BAD_FREQUENCY;
+        return 0;
+    }
+    uint64_t flags = 0;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags & (UINT64_C(1) << 9)) == 0u) {
+        lapic_summary.timer_status = NOVA_LAPIC_TIMER_INTERRUPTS_DISABLED;
+        return 0;
+    }
+
+    volatile uint32_t *lvt = lapic_reg(APIC_LVT_TIMER_REGISTER);
+    volatile uint32_t *initial = lapic_reg(APIC_TIMER_INITIAL_COUNT_REGISTER);
+    volatile uint32_t *current = lapic_reg(APIC_TIMER_CURRENT_COUNT_REGISTER);
+    volatile uint32_t *divide = lapic_reg(APIC_TIMER_DIVIDE_CONFIG_REGISTER);
+    if (lvt == NULL || initial == NULL || current == NULL || divide == NULL) {
+        lapic_summary.timer_status = NOVA_LAPIC_TIMER_COUNTER_INVALID;
+        return 0;
+    }
+
+    /* Keep the local timer masked while measuring its decrement rate. */
+    *lvt = APIC_TIMER_VECTOR | APIC_TIMER_MASKED;
+    *divide = APIC_TIMER_DIVIDE_BY_16;
+    *initial = 0u;
+
+    /* Synchronize the start of the APIC measurement to a PIT tick edge. */
+    const uint64_t sync_tick = nova_timer_ticks();
+    while (nova_timer_ticks() == sync_tick)
+        __asm__ volatile ("hlt");
+    *initial = UINT32_MAX;
+    const uint64_t pit_start = nova_timer_ticks();
+    while ((nova_timer_ticks() - pit_start) < APIC_TIMER_REFERENCE_TICKS)
+        __asm__ volatile ("hlt");
+
+    const uint32_t remaining = *current;
+    *initial = 0u;
+    if (remaining == UINT32_MAX || remaining == 0u) {
+        lapic_summary.timer_status = NOVA_LAPIC_TIMER_COUNTER_INVALID;
+        return 0;
+    }
+
+    const uint32_t elapsed = UINT32_MAX - remaining;
+    uint32_t calibrated_count = 0;
+    if (!nova_lapic_timer_calibrate_count(elapsed,
+            APIC_TIMER_REFERENCE_TICKS, APIC_TIMER_REFERENCE_HZ,
+            frequency_hz, &calibrated_count)) {
+        lapic_summary.timer_status = NOVA_LAPIC_TIMER_CALIBRATION_FAILED;
+        return 0;
+    }
+
+    /* Unmask only the local APIC timer vector; IOAPIC device routes stay masked. */
+    *lvt = APIC_TIMER_VECTOR | APIC_TIMER_PERIODIC;
+    *initial = calibrated_count;
+    lapic_summary.timer_ready = 1u;
+    lapic_summary.timer_frequency_hz = frequency_hz;
+    lapic_summary.timer_initial_count = calibrated_count;
+    lapic_summary.timer_status = NOVA_LAPIC_TIMER_READY;
+    return 1;
+}
+
+void nova_lapic_timer_stop(void) {
+    if (lapic_registers == NULL) return;
+    volatile uint32_t *lvt = lapic_reg(APIC_LVT_TIMER_REGISTER);
+    volatile uint32_t *initial = lapic_reg(APIC_TIMER_INITIAL_COUNT_REGISTER);
+    if (lvt != NULL) *lvt = APIC_TIMER_VECTOR | APIC_TIMER_MASKED;
+    if (initial != NULL) *initial = 0u;
+    if (lapic_summary.timer_ready)
+        lapic_summary.timer_status = NOVA_LAPIC_TIMER_DELIVERY_FAILED;
+    lapic_summary.timer_ready = 0u;
+}
+
+void nova_lapic_eoi(void) {
+    volatile uint32_t *eoi = lapic_reg(APIC_EOI_REGISTER);
+    if (eoi != NULL) *eoi = 0u;
 }
 
 void nova_lapic_get_summary(struct nova_lapic_summary *summary) {
