@@ -1,26 +1,26 @@
-# Milestone 06 — Bounded page-backed kernel heap
+# Milestone 06 — IOAPIC discovery and masked-route initialization
 
-## Implementation
+## ACPI MADT records
+- Decode and retain bounded IOAPIC ID, physical address and GSI base records.
+- Decode and retain bounded ISA interrupt-source overrides.
+- Validate MADT signature, checksum, overall length and every known record length.
+- Reject initialization if IOAPIC or override records were truncated or malformed.
 
-- Reserve a 16 MiB canonical virtual-address window for kernel heap use.
-- Map physical pages on demand using PMM allocations and the active VMM mapper.
-- Keep heap pages supervisor-only, writable and non-executable.
-- Align payloads to 16 bytes and reject zero-sized or overflow-sized requests.
-- Split free blocks when the remainder can hold a header and a minimum payload.
-- Coalesce adjacent blocks on release.
-- Validate returned pointers against the heap range and current block list.
-- Reject invalid pointers and duplicate frees.
-- Retain mapped pages for reuse instead of repeatedly mapping/unmapping them.
+## IOAPIC MMIO and route-table checks
+- Require successful local xAPIC initialization.
+- Reject misaligned/invalid physical addresses, unsafe HHDM cache aliases or missing UC PAT support.
+- Map each controller supervisor-only, writable, NX and UC.
+- Verify MMIO translation, hardware ID and version.
+- Bound the redirection-table count to register indices representable by IOREGSEL.
+- Validate GSI arithmetic and reject overlapping controller ranges.
+- Set the mask bit on every available redirection entry, preserving its other low/high route fields, then verify masked readback.
+- Leave all routes masked; do not enable a timer, keyboard or other device interrupt.
 
 ## Verification
+- Host ACPI tests cover MADT IOAPIC and ISA-override parsing, malformed record lengths and checksums.
+- Host IOAPIC tests cover controller version, GSI overflow/overlap, index conversion, mask-bit setting and ISA override flag validation.
+- QEMU Q35 BIOS boot must observe ACPI MADT, successful local xAPIC, and the IOAPIC all-routes-masked marker.
+- Existing SHA-256, PMM, VMM/PAT, heap, GDT/TSS/IST and page-fault injection tests remain mandatory.
 
-- Host tests cover alignment and overflow handling.
-- QEMU boot exercises several aligned allocations, contents, adjacent block coalescing, expansion beyond the first page, reuse, invalid pointer rejection and double-free rejection.
-
-## Deliberate limitations
-
-- Fixed 16 MiB heap range; allocation fails after its capacity is committed.
-- No guard page, redzones, canaries, poisoning or per-process heaps.
-- No SMP lock; current single-CPU execution only.
-- Released blocks are reused, but mapped physical pages are not returned to PMM.
-- No `realloc` or `calloc` API yet.
+## Not part of this milestone
+APIC timer, actual interrupt delivery, EOI routing, programming ISA override redirection destinations, IPI/SMP, PCIe ECAM, device drivers, storage, VFS/filesystems, USB/network stacks, ring-3 applications and desktop are not implemented.

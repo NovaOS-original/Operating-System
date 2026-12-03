@@ -13,6 +13,7 @@
 #include "nova/acpi.h"
 #include "nova/pci.h"
 #include "nova/lapic.h"
+#include "nova/ioapic.h"
 
 LIMINE_REQUESTS_START_MARKER
 static volatile uint64_t limine_requests_start[] = {
@@ -236,6 +237,10 @@ static void print_acpi_summary(void) {
     print_unsigned(summary.enabled_local_apic_count);
     console_write("; IOAPIC entries: ");
     print_unsigned(summary.io_apic_count);
+    console_write(" (stored ");
+    print_unsigned(summary.io_apics_stored);
+    console_write("); IRQ overrides stored: ");
+    print_unsigned(summary.irq_overrides_stored);
     console_write("; interrupt overrides: ");
     print_unsigned(summary.interrupt_source_override_count);
     console_write("\nFADT: ");
@@ -300,6 +305,41 @@ static void print_lapic_summary(void) {
     console_write("; physical base 0x");
     print_hex64(summary.physical_base);
     console_write("; NOVA has not configured IOAPIC routes.\n");
+}
+
+static void print_ioapic_summary(void) {
+    struct nova_ioapic_summary summary;
+    nova_ioapic_get_summary(&summary);
+    if (!summary.ready) {
+        console_write("IOAPIC: not initialized; failure stage ");
+        print_unsigned(summary.status);
+        console_write(".\n");
+        return;
+    }
+    console_write("IOAPIC: ");
+    print_unsigned(summary.controller_count);
+    console_write(" controller(s); ");
+    print_unsigned(summary.total_redirection_entries);
+    console_write(" redirection entries; ");
+    print_unsigned(summary.total_masked_entries);
+    console_write(" masked; no device IRQs enabled.\n");
+    for (uint8_t i = 0; i < summary.controller_count; ++i) {
+        const struct nova_ioapic_controller_summary *controller =
+            &summary.controllers[i];
+        console_write("  ID ");
+        print_unsigned(controller->id);
+        console_write(" version 0x");
+        print_hex_byte(controller->version);
+        console_write(" MMIO 0x");
+        print_hex64(controller->physical_address);
+        console_write(" GSI base ");
+        print_unsigned(controller->gsi_base);
+        console_write(" entries ");
+        print_unsigned(controller->redirection_entries);
+        console_write(" masked ");
+        print_unsigned(controller->masked_entries);
+        console_write("\n");
+    }
 }
 
 static void print_cpu(void) {
@@ -431,7 +471,7 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 1.1-dev - local APIC MMIO foundation\n");
+        console_write("NOVA OS 1.2-dev - IOAPIC masked-routing foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
@@ -441,6 +481,7 @@ static void execute_command(char *line) {
     else if (text_equal(command, "ACPI")) print_acpi_summary();
     else if (text_equal(command, "PCI")) print_pci_summary();
     else if (text_equal(command, "LAPIC")) print_lapic_summary();
+    else if (text_equal(command, "IOAPIC")) print_ioapic_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -557,7 +598,7 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 1.1-dev\n");
+    console_write("\nNOVA OS 1.2-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
@@ -615,6 +656,24 @@ void kernel_main(void) {
         nova_lapic_get_summary(&lapic_report);
         console_write("Local APIC: safely skipped; failure stage ");
         print_unsigned(lapic_report.status);
+        console_write(".\n");
+    }
+
+    int ioapic_ready = 0;
+    if (lapic_ready && acpi_ready) {
+        struct nova_acpi_summary ioapic_acpi;
+        nova_acpi_get_summary(&ioapic_acpi);
+        ioapic_ready = nova_ioapic_init(&ioapic_acpi);
+    }
+    if (ioapic_ready) {
+        struct nova_ioapic_summary ioapic_report;
+        nova_ioapic_get_summary(&ioapic_report);
+        console_write("IOAPIC: all available redirection entries masked; no device IRQs enabled.\n");
+    } else {
+        struct nova_ioapic_summary ioapic_report;
+        nova_ioapic_get_summary(&ioapic_report);
+        console_write("IOAPIC safely skipped; failure stage ");
+        print_unsigned(ioapic_report.status);
         console_write(".\n");
     }
 

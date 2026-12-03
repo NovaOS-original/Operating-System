@@ -11,7 +11,7 @@
 - [x] CI build and QEMU BIOS boot smoke test
 
 ## M2 — CPU and fault foundations
-- [x] Kernel GDT code/data descriptors and 64-bit TSS
+- [x] Kernel GDT/code/data descriptors and 64-bit TSS
 - [x] TSS RSP0 and dedicated IST1 double-fault, IST2 NMI and IST3 page-fault stacks
 - [x] 256-entry IDT handed over with the new GDT
 - [x] Fatal CPU exception diagnostics over serial
@@ -20,7 +20,7 @@
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
 - [ ] Dedicated double-fault injection test
-- [ ] Local APIC/IOAPIC timer routing and SMP interrupt setup
+- [ ] APIC timer, device interrupt delivery and SMP interrupt setup
 
 ## M3 — Memory management
 - [x] Physical page allocator restricted to USABLE ranges
@@ -30,7 +30,7 @@
 - [x] Map, translate, unmap and local TLB invalidation
 - [x] NXE and CR0.WP enablement; reject W+X on new mappings
 - [x] PAT discovery and selection of UC/WT memory types for new mappings
-- [x] Reject local-APIC MMIO when the existing HHDM alias has a conflicting cache type
+- [x] Reject APIC MMIO when the existing HHDM alias has a conflicting cache type
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
 - [ ] Page-table-page reclamation and virtual address-space lifecycle
 - [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit
@@ -40,11 +40,15 @@
 ## M4 — Firmware, buses, devices and storage
 - [x] Limine RSDP discovery with physical-address handling for base revision 3
 - [x] RSDP and RSDT/XSDT checksum and length validation
-- [x] MADT local-APIC/IOAPIC topology discovery; FADT/HPET/MCFG presence reporting
+- [x] MADT topology parsing for local APIC, IOAPIC, ISA source overrides and x2APIC processor records
 - [x] Read-only PCI configuration mechanism #1 enumeration across all 256 buses
-- [x] Local xAPIC software enablement with MADT/MSR base validation and a PAT-backed UC mapping
+- [x] Local xAPIC software enablement with MADT/MSR base validation and PAT-backed UC mapping
 - [x] Dedicated spurious APIC vector handler; no EOI is issued for vector 255
-- [ ] IOAPIC programming, interrupt-source overrides, APIC timer and device IRQ routing
+- [x] IOAPIC UC MMIO mapping and controller ID/version validation
+- [x] IOAPIC GSI-range and overlap validation
+- [x] Every available IOAPIC redirection entry set to masked state, preserving its other route fields
+- [ ] Program validated ISA interrupt-source overrides and select interrupt destinations
+- [ ] APIC timer and controlled device IRQ delivery with EOI tests
 - [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
 - [ ] ACPI namespace/AML interpreter and power-management interfaces
 - [ ] SMP discovery, per-CPU interrupt routing and synchronization
@@ -75,4 +79,4 @@
 - [ ] Documented macOS VM/emulation constraints
 - [ ] AArch64 and RISC-V 64 ports with architecture-specific CI
 
-A checkbox is complete only when implementation and reproducible verification evidence exist. Discovery code is not a device driver. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.
+A checkbox is complete only when implementation and reproducible verification evidence exist. Discovery code is not a device driver. The IOAPIC milestone configures no unmasked device routes. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.

@@ -8,7 +8,6 @@
 #define NOVA_ACPI_PAGE_SIZE 4096u
 #define NOVA_ACPI_ROOT_HEADER_SIZE 36u
 #define NOVA_ACPI_MADT_FIXED_SIZE 44u
-#define NOVA_ACPI_MAX_MADT_LENGTH 4096u
 
 struct __attribute__((packed)) madt_header {
     struct nova_acpi_sdt_header sdt;
@@ -118,54 +117,25 @@ static void parse_madt(uint64_t physical_address,
     if (!copy_physical(physical_address, table_buffer, header->length))
         return;
 
-    const struct madt_header *madt = (const struct madt_header *)table_buffer;
-    uint64_t local_apic_address = madt->local_apic_address;
-    uint32_t enabled_local_apic_count = 0;
-    uint32_t io_apic_count = 0;
-    uint32_t interrupt_source_override_count = 0;
-
-    size_t offset = NOVA_ACPI_MADT_FIXED_SIZE;
-    while (offset + 2u <= header->length) {
-        const uint8_t type = table_buffer[offset];
-        const uint8_t entry_length = table_buffer[offset + 1u];
-        if (entry_length < 2u ||
-            (size_t)entry_length > (size_t)header->length - offset)
-            return;
-
-        if (type == 0u && entry_length >= 8u) {
-            const uint32_t flags =
-                (uint32_t)table_buffer[offset + 4u] |
-                ((uint32_t)table_buffer[offset + 5u] << 8) |
-                ((uint32_t)table_buffer[offset + 6u] << 16) |
-                ((uint32_t)table_buffer[offset + 7u] << 24);
-            if ((flags & 0x03u) != 0u)
-                ++enabled_local_apic_count;
-        } else if (type == 1u && entry_length >= 12u) {
-            ++io_apic_count;
-        } else if (type == 2u && entry_length >= 10u) {
-            ++interrupt_source_override_count;
-        } else if (type == 5u && entry_length >= 12u) {
-            const uint32_t low =
-                (uint32_t)table_buffer[offset + 4u] |
-                ((uint32_t)table_buffer[offset + 5u] << 8) |
-                ((uint32_t)table_buffer[offset + 6u] << 16) |
-                ((uint32_t)table_buffer[offset + 7u] << 24);
-            const uint32_t high =
-                (uint32_t)table_buffer[offset + 8u] |
-                ((uint32_t)table_buffer[offset + 9u] << 8) |
-                ((uint32_t)table_buffer[offset + 10u] << 16) |
-                ((uint32_t)table_buffer[offset + 11u] << 24);
-            local_apic_address = ((uint64_t)high << 32) | low;
-        }
-        offset += entry_length;
-    }
-    if (offset != header->length) return;
+    struct nova_acpi_madt_data decoded;
+    if (!nova_acpi_decode_madt(table_buffer, header->length, &decoded))
+        return;
 
     acpi_summary.found_madt = 1u;
-    acpi_summary.local_apic_physical_address = local_apic_address;
-    acpi_summary.enabled_local_apic_count = enabled_local_apic_count;
-    acpi_summary.io_apic_count = io_apic_count;
-    acpi_summary.interrupt_source_override_count = interrupt_source_override_count;
+    acpi_summary.local_apic_physical_address = decoded.local_apic_physical_address;
+    acpi_summary.enabled_local_apic_count = decoded.enabled_local_apic_count;
+    acpi_summary.io_apic_count = decoded.io_apic_count;
+    acpi_summary.interrupt_source_override_count =
+        decoded.interrupt_source_override_count;
+    acpi_summary.io_apics_stored = decoded.io_apics_stored;
+    acpi_summary.irq_overrides_stored = decoded.irq_overrides_stored;
+
+    for (size_t i = 0; i < sizeof(decoded.io_apics); ++i)
+        ((uint8_t *)acpi_summary.io_apics)[i] =
+            ((const uint8_t *)decoded.io_apics)[i];
+    for (size_t i = 0; i < sizeof(decoded.irq_overrides); ++i)
+        ((uint8_t *)acpi_summary.irq_overrides)[i] =
+            ((const uint8_t *)decoded.irq_overrides)[i];
 }
 
 static int read_root_entry(uint64_t root_address, uint32_t index,
@@ -276,6 +246,12 @@ int nova_acpi_init(uint64_t rsdp_physical_address) {
         acpi_summary.enabled_local_apic_count = 0;
         acpi_summary.io_apic_count = 0;
         acpi_summary.interrupt_source_override_count = 0;
+        acpi_summary.io_apics_stored = 0;
+        acpi_summary.irq_overrides_stored = 0;
+        for (size_t i = 0; i < sizeof(acpi_summary.io_apics); ++i)
+            ((uint8_t *)acpi_summary.io_apics)[i] = 0;
+        for (size_t i = 0; i < sizeof(acpi_summary.irq_overrides); ++i)
+            ((uint8_t *)acpi_summary.irq_overrides)[i] = 0;
         acpi_summary.found_madt = 0;
         acpi_summary.found_fadt = 0;
         acpi_summary.found_hpet = 0;
