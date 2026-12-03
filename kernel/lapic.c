@@ -54,6 +54,22 @@ static volatile uint32_t *lapic_reg(uint32_t offset) {
     return &lapic_registers[offset / sizeof(uint32_t)];
 }
 
+static void lapic_rollback(uint64_t virtual_base, int mapping_installed,
+                            uint64_t original_apic_base, int enabled_by_nova,
+                            volatile uint32_t *spurious_register,
+                            uint32_t original_svr, int restore_svr) {
+    if (restore_svr && spurious_register != NULL)
+        *spurious_register = original_svr;
+
+    lapic_registers = NULL;
+    if (mapping_installed) {
+        uint64_t removed_physical = 0;
+        (void)nova_vmm_unmap(virtual_base, &removed_physical);
+    }
+    if (enabled_by_nova)
+        write_msr(IA32_APIC_BASE_MSR, original_apic_base);
+}
+
 int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base) {
     if (lapic_summary.enabled || !cpu_has_apic || madt_local_apic_base == 0u)
         return 0;
@@ -65,23 +81,17 @@ int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base) {
         return 0;
 
     const uint64_t physical_mask = NOVA_LAPIC_XAPIC_ADDRESS_MASK;
-    uint64_t apic_base_msr = read_msr(IA32_APIC_BASE_MSR);
+    const uint64_t original_apic_base = read_msr(IA32_APIC_BASE_MSR);
     uint64_t validated_base = 0;
-    if (!nova_lapic_validate_base(madt_local_apic_base, apic_base_msr,
+    if (!nova_lapic_validate_base(madt_local_apic_base, original_apic_base,
                                   physical_mask, cpu_has_apic,
                                   &validated_base))
         return 0;
 
-    if ((apic_base_msr & IA32_APIC_BASE_ENABLE) == 0u) {
-        apic_base_msr |= IA32_APIC_BASE_ENABLE;
-        write_msr(IA32_APIC_BASE_MSR, apic_base_msr);
-        apic_base_msr = read_msr(IA32_APIC_BASE_MSR);
-        if ((apic_base_msr & IA32_APIC_BASE_ENABLE) == 0u)
-            return 0;
-    }
+    /* Do not create a second virtual alias with a different cache type. */
+    if (!nova_vmm_uncached_alias_safe(validated_base)) return 0;
 
     uint64_t virtual_base = 0;
-    if (!nova_vmm_uncached_alias_safe(validated_base)) return 0;
     if (!find_free_mmio_virtual(&virtual_base)) return 0;
 
     if (!nova_vmm_map(virtual_base, validated_base,
@@ -95,8 +105,25 @@ int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base) {
         (effective_flags & (NOVA_VMM_WRITE | NOVA_VMM_CACHE_DISABLE)) !=
             (NOVA_VMM_WRITE | NOVA_VMM_CACHE_DISABLE) ||
         (effective_flags & (NOVA_VMM_EXECUTE | NOVA_VMM_USER)) != 0u) {
-        uint64_t removed = 0;
-        (void)nova_vmm_unmap(virtual_base, &removed);
+        lapic_rollback(virtual_base, 1, original_apic_base, 0, NULL, 0, 0);
+        return 0;
+    }
+
+    int enabled_by_nova = 0;
+    uint64_t apic_base_msr = original_apic_base;
+    if ((apic_base_msr & IA32_APIC_BASE_ENABLE) == 0u) {
+        enabled_by_nova = 1;
+        apic_base_msr |= IA32_APIC_BASE_ENABLE;
+        write_msr(IA32_APIC_BASE_MSR, apic_base_msr);
+        apic_base_msr = read_msr(IA32_APIC_BASE_MSR);
+    }
+
+    if ((apic_base_msr & IA32_APIC_BASE_ENABLE) == 0u ||
+        !nova_lapic_validate_base(madt_local_apic_base, apic_base_msr,
+                                  physical_mask, cpu_has_apic,
+                                  &validated_base)) {
+        lapic_rollback(virtual_base, 1, original_apic_base,
+                       enabled_by_nova, NULL, 0, 0);
         return 0;
     }
 
@@ -106,30 +133,28 @@ int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base) {
     volatile uint32_t *spurious_register = lapic_reg(APIC_SPURIOUS_REGISTER);
     if (version_register == NULL || id_register == NULL ||
         spurious_register == NULL) {
-        uint64_t removed = 0;
-        (void)nova_vmm_unmap(virtual_base, &removed);
-        lapic_registers = NULL;
+        lapic_rollback(virtual_base, 1, original_apic_base,
+                       enabled_by_nova, NULL, 0, 0);
         return 0;
     }
 
     const uint32_t version = *version_register;
     const uint8_t version_id = (uint8_t)(version & 0xffu);
     if (version_id == 0u || version_id == 0xffu) {
-        uint64_t removed = 0;
-        (void)nova_vmm_unmap(virtual_base, &removed);
-        lapic_registers = NULL;
+        lapic_rollback(virtual_base, 1, original_apic_base,
+                       enabled_by_nova, NULL, 0, 0);
         return 0;
     }
 
-    const uint32_t current_svr = *spurious_register;
-    *spurious_register = nova_lapic_enable_svr(current_svr,
+    const uint32_t original_svr = *spurious_register;
+    *spurious_register = nova_lapic_enable_svr(original_svr,
                                                 APIC_SPURIOUS_VECTOR);
     const uint32_t verified_svr = *spurious_register;
     if ((verified_svr & APIC_SW_ENABLE) == 0u ||
         (verified_svr & 0xffu) != APIC_SPURIOUS_VECTOR) {
-        uint64_t removed = 0;
-        (void)nova_vmm_unmap(virtual_base, &removed);
-        lapic_registers = NULL;
+        lapic_rollback(virtual_base, 1, original_apic_base,
+                       enabled_by_nova, spurious_register,
+                       original_svr, 1);
         return 0;
     }
 
