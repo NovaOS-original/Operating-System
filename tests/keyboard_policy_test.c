@@ -23,7 +23,7 @@ int main(void) {
     assert(nova_keyboard_translate_scancode(0x4bu, &shift, &extended) == 0);
     assert(extended == 0u);
     assert(nova_keyboard_translate_scancode(0xe1u, &shift, &extended) == 0);
-    assert(extended == 6u);
+    assert(extended == 5u);
     for (uint8_t i = 0; i < 5u; ++i)
         assert(nova_keyboard_translate_scancode(0x45u, &shift, &extended) == 0);
 
