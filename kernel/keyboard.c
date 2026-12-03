@@ -1,5 +1,38 @@
+#include <stddef.h>
 #include <stdint.h>
 #include "nova/keyboard.h"
+
+#define PS2_DATA_PORT 0x60u
+#define PS2_STATUS_PORT 0x64u
+#define PS2_COMMAND_PORT 0x64u
+#define PS2_STATUS_OUTPUT_FULL 0x01u
+#define PS2_STATUS_INPUT_FULL 0x02u
+#define PS2_STATUS_AUXILIARY 0x20u
+#define PS2_CONTROLLER_DISABLE_FIRST 0xadu
+#define PS2_CONTROLLER_DISABLE_SECOND 0xa7u
+#define PS2_CONTROLLER_ENABLE_FIRST 0xaeu
+#define PS2_CONTROLLER_SELF_TEST 0xaau
+#define PS2_CONTROLLER_READ_CONFIG 0x20u
+#define PS2_CONTROLLER_WRITE_CONFIG 0x60u
+#define PS2_KEYBOARD_DISABLE_SCAN 0xf5u
+#define PS2_KEYBOARD_ENABLE_SCAN 0xf4u
+#define PS2_RESPONSE_ACK 0xfau
+#define PS2_RESPONSE_RESEND 0xfeu
+#define PS2_WAIT_LIMIT 1000000u
+#define PS2_FLUSH_LIMIT 64u
+#define KEYBOARD_RING_SIZE 256u
+#define KEYBOARD_RING_MASK (KEYBOARD_RING_SIZE - 1u)
+
+static volatile uint8_t scancode_ring[KEYBOARD_RING_SIZE];
+static volatile uint16_t ring_head;
+static volatile uint16_t ring_tail;
+static volatile uint32_t irq_count;
+static volatile uint32_t queue_overflows;
+static volatile uint32_t spurious_irqs;
+static uint8_t shift_mask;
+static uint8_t extended_state;
+static uint8_t controller_ready;
+static uint8_t irq_enabled;
 
 static inline uint8_t inb(uint16_t port) {
     uint8_t value;
@@ -7,40 +40,198 @@ static inline uint8_t inb(uint16_t port) {
     return value;
 }
 
-char nova_keyboard_poll(void) {
-    static uint8_t shift_down = 0;
-    if ((inb(0x64) & 0x01u) == 0) return 0;
+static inline void outb(uint16_t port, uint8_t value) {
+    __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
+}
 
-    const uint8_t code = inb(0x60);
-    if (code == 0x2A || code == 0x36) { shift_down = 1; return 0; }
-    if (code == 0xAA || code == 0xB6) { shift_down = 0; return 0; }
-    if ((code & 0x80u) != 0) return 0;
+static int wait_input_empty(void) {
+    for (uint32_t i = 0; i < PS2_WAIT_LIMIT; ++i) {
+        if ((inb(PS2_STATUS_PORT) & PS2_STATUS_INPUT_FULL) == 0u)
+            return 1;
+        __asm__ volatile ("pause");
+    }
+    return 0;
+}
 
-    static const char normal[128] = {
-        [0x02]='1',[0x03]='2',[0x04]='3',[0x05]='4',[0x06]='5',
-        [0x07]='6',[0x08]='7',[0x09]='8',[0x0A]='9',[0x0B]='0',
-        [0x0C]='-',[0x0D]='=',[0x0E]='\b',[0x0F]='\t',
-        [0x10]='q',[0x11]='w',[0x12]='e',[0x13]='r',[0x14]='t',
-        [0x15]='y',[0x16]='u',[0x17]='i',[0x18]='o',[0x19]='p',
-        [0x1A]='[',[0x1B]=']',[0x1C]='\n',[0x1E]='a',[0x1F]='s',
-        [0x20]='d',[0x21]='f',[0x22]='g',[0x23]='h',[0x24]='j',
-        [0x25]='k',[0x26]='l',[0x27]=';',[0x28]='\'',[0x29]='`',
-        [0x2B]='\\',[0x2C]='z',[0x2D]='x',[0x2E]='c',[0x2F]='v',
-        [0x30]='b',[0x31]='n',[0x32]='m',[0x33]=',',[0x34]='.',
-        [0x35]='/',[0x39]=' '
-    };
-    static const char shifted[128] = {
-        [0x02]='!',[0x03]='@',[0x04]='#',[0x05]='$',[0x06]='%',
-        [0x07]='^',[0x08]='&',[0x09]='*',[0x0A]='(',[0x0B]=')',
-        [0x0C]='_',[0x0D]='+',[0x0E]='\b',[0x0F]='\t',
-        [0x10]='Q',[0x11]='W',[0x12]='E',[0x13]='R',[0x14]='T',
-        [0x15]='Y',[0x16]='U',[0x17]='I',[0x18]='O',[0x19]='P',
-        [0x1A]='{',[0x1B]='}',[0x1C]='\n',[0x1E]='A',[0x1F]='S',
-        [0x20]='D',[0x21]='F',[0x22]='G',[0x23]='H',[0x24]='J',
-        [0x25]='K',[0x26]='L',[0x27]=':',[0x28]='"',[0x29]='~',
-        [0x2B]='|',[0x2C]='Z',[0x2D]='X',[0x2E]='C',[0x2F]='V',
-        [0x30]='B',[0x31]='N',[0x32]='M',[0x33]='<',[0x34]='>',
-        [0x35]='?',[0x39]=' '
-    };
-    return shift_down ? shifted[code] : normal[code];
+static int wait_output_full(void) {
+    for (uint32_t i = 0; i < PS2_WAIT_LIMIT; ++i) {
+        if ((inb(PS2_STATUS_PORT) & PS2_STATUS_OUTPUT_FULL) != 0u)
+            return 1;
+        __asm__ volatile ("pause");
+    }
+    return 0;
+}
+
+static int controller_command(uint8_t command) {
+    if (!wait_input_empty()) return 0;
+    outb(PS2_COMMAND_PORT, command);
+    return wait_input_empty();
+}
+
+static int controller_data_write(uint8_t value) {
+    if (!wait_input_empty()) return 0;
+    outb(PS2_DATA_PORT, value);
+    return wait_input_empty();
+}
+
+static int controller_read_config(uint8_t *config) {
+    if (config == NULL || !controller_command(PS2_CONTROLLER_READ_CONFIG) ||
+        !wait_output_full())
+        return 0;
+    *config = inb(PS2_DATA_PORT);
+    return 1;
+}
+
+static int controller_write_config(uint8_t config) {
+    return controller_command(PS2_CONTROLLER_WRITE_CONFIG) &&
+           controller_data_write(config);
+}
+
+static void flush_output(void) {
+    for (uint32_t i = 0; i < PS2_FLUSH_LIMIT; ++i) {
+        if ((inb(PS2_STATUS_PORT) & PS2_STATUS_OUTPUT_FULL) == 0u)
+            break;
+        (void)inb(PS2_DATA_PORT);
+    }
+}
+
+static int keyboard_send_command(uint8_t command) {
+    for (uint8_t attempt = 0; attempt < 3u; ++attempt) {
+        if (!controller_data_write(command) || !wait_output_full())
+            return 0;
+        const uint8_t response = inb(PS2_DATA_PORT);
+        if (response == PS2_RESPONSE_ACK) return 1;
+        if (response != PS2_RESPONSE_RESEND) return 0;
+    }
+    return 0;
+}
+
+int nova_keyboard_prepare(void) {
+    if (controller_ready) return 1;
+
+    ring_head = 0;
+    ring_tail = 0;
+    irq_count = 0;
+    queue_overflows = 0;
+    spurious_irqs = 0;
+    shift_mask = 0;
+    extended_state = 0;
+    irq_enabled = 0;
+
+    if (!controller_command(PS2_CONTROLLER_DISABLE_FIRST) ||
+        !controller_command(PS2_CONTROLLER_DISABLE_SECOND))
+        return 0;
+    flush_output();
+
+    if (!controller_command(PS2_CONTROLLER_SELF_TEST) || !wait_output_full())
+        return 0;
+    if (inb(PS2_DATA_PORT) != 0x55u)
+        return 0;
+
+    /* The controller self-test may reset its command byte. Keep both IRQs
+       disabled and both clocks stopped until a route is ready. Bit 6 selects
+       the translated Set-1 stream expected by the current keymap. */
+    if (!controller_command(PS2_CONTROLLER_DISABLE_FIRST) ||
+        !controller_command(PS2_CONTROLLER_DISABLE_SECOND))
+        return 0;
+
+    uint8_t config = 0;
+    if (!controller_read_config(&config)) return 0;
+    config = (uint8_t)((config | 0x70u) & (uint8_t)~0x03u);
+    if (!controller_write_config(config)) return 0;
+
+    if (!controller_command(PS2_CONTROLLER_ENABLE_FIRST))
+        return 0;
+
+    if (!keyboard_send_command(PS2_KEYBOARD_DISABLE_SCAN) ||
+        !keyboard_send_command(PS2_KEYBOARD_ENABLE_SCAN))
+        return 0;
+
+    /* Drain any stale byte before declaring the controller prepared. */
+    flush_output();
+    controller_ready = 1u;
+    return 1;
+}
+
+int nova_keyboard_enable_irq(void) {
+    if (!controller_ready) return 0;
+    if (irq_enabled) return 1;
+
+    uint8_t config = 0;
+    if (!controller_read_config(&config)) return 0;
+    config = (uint8_t)((config | 0x01u) & (uint8_t)~0x12u);
+    if (!controller_write_config(config)) return 0;
+
+    uint8_t verified = 0;
+    if (!controller_read_config(&verified) ||
+        (verified & 0x01u) == 0u ||
+        (verified & 0x02u) != 0u ||
+        (verified & 0x10u) != 0u)
+        return 0;
+
+    irq_enabled = 1u;
+    return 1;
+}
+
+void nova_keyboard_irq_handler(void) {
+    const uint8_t status = inb(PS2_STATUS_PORT);
+    if ((status & PS2_STATUS_OUTPUT_FULL) == 0u) {
+        ++spurious_irqs;
+        return;
+    }
+
+    const uint8_t scancode = inb(PS2_DATA_PORT);
+    if ((status & PS2_STATUS_AUXILIARY) != 0u) {
+        ++spurious_irqs;
+        return;
+    }
+    const uint16_t head = ring_head;
+    const uint16_t next = (uint16_t)((head + 1u) & KEYBOARD_RING_MASK);
+    if (next == ring_tail) {
+        ++queue_overflows;
+    } else {
+        scancode_ring[head] = scancode;
+        __asm__ volatile ("" : : : "memory");
+        ring_head = next;
+    }
+    ++irq_count;
+}
+
+static int dequeue_scancode(uint8_t *scancode) {
+    if (scancode == NULL) return 0;
+    const uint16_t tail = ring_tail;
+    if (tail == ring_head) return 0;
+    *scancode = scancode_ring[tail];
+    __asm__ volatile ("" : : : "memory");
+    ring_tail = (uint16_t)((tail + 1u) & KEYBOARD_RING_MASK);
+    return 1;
+}
+
+static int poll_scancode(uint8_t *scancode) {
+    if (scancode == NULL) return 0;
+    const uint8_t status = inb(PS2_STATUS_PORT);
+    if ((status & PS2_STATUS_OUTPUT_FULL) == 0u ||
+        (status & PS2_STATUS_AUXILIARY) != 0u)
+        return 0;
+    *scancode = inb(PS2_DATA_PORT);
+    return 1;
+}
+
+char nova_keyboard_read_char(void) {
+    uint8_t scancode = 0;
+    while (irq_enabled ? dequeue_scancode(&scancode) : poll_scancode(&scancode)) {
+        const char translated = nova_keyboard_translate_scancode(
+            scancode, &shift_mask, &extended_state);
+        if (translated != 0) return translated;
+    }
+    return 0;
+}
+
+void nova_keyboard_get_stats(struct nova_keyboard_stats *stats) {
+    if (stats == NULL) return;
+    stats->irq_count = irq_count;
+    stats->queue_overflows = queue_overflows;
+    stats->spurious_irqs = spurious_irqs;
+    stats->controller_ready = controller_ready;
+    stats->irq_enabled = irq_enabled;
 }

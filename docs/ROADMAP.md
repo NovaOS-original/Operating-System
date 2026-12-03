@@ -20,7 +20,8 @@
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
 - [ ] Dedicated double-fault injection test
-- [ ] IOAPIC device interrupt delivery, selected EOI routing and SMP interrupt setup
+- [x] First IOAPIC device interrupt: PS/2 keyboard IRQ1 routed to vector 0x41 with local APIC EOI and QMP input verification
+- [ ] Additional device IRQ routing, interrupt-source override cases and SMP interrupt setup
 
 ## M3 — Memory management
 - [x] Physical page allocator restricted to USABLE ranges
@@ -53,7 +54,8 @@
 - [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
 - [ ] ACPI namespace/AML interpreter and power-management interfaces
 - [ ] SMP discovery, per-CPU interrupt routing and synchronization
-- [ ] Keyboard/mouse, display and block-device drivers
+- [x] PS/2 keyboard IRQ path, bounded scan-code queue and Set-1 text translation
+- [ ] Mouse, display and block-device drivers
 - [ ] VFS and initial read-only filesystem
 - [ ] Writable filesystem, mount permissions and crash-safe writes
 
@@ -80,4 +82,4 @@
 - [ ] Documented macOS VM/emulation constraints
 - [ ] AArch64 and RISC-V 64 ports with architecture-specific CI
 
-A checkbox is complete only when implementation and reproducible verification evidence exist. The APIC timer is local to the current processor; this does not enable device IRQs. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.
+A checkbox is complete only when implementation and reproducible verification evidence exist. The APIC timer is local to the current processor. The first device IRQ milestone enables only PS/2 keyboard IRQ1 through a validated IOAPIC GSI and vector 0x41; all other device routes remain masked. Future targets and compatibility layers must remain labelled as planned until they pass tests. VirtualBox acceptance remains gated by the release checklist.
