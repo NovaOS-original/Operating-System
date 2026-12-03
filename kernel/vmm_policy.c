@@ -13,7 +13,7 @@ int nova_vmm_find_pat_index(uint64_t pat_value, uint8_t memory_type,
     if (index_out == NULL) return 0;
     for (uint8_t index = 0; index < 8u; ++index) {
         const uint8_t entry = (uint8_t)((pat_value >> ((uint32_t)index * 8u)) & 0xffu);
-        if (entry == memory_type) {
+        if ((entry & 0xf8u) == 0u && (entry & 0x07u) == memory_type) {
             *index_out = index;
             return 1;
         }
@@ -29,4 +29,13 @@ int nova_vmm_validate_flags(uint64_t flags) {
     if ((flags & NOVA_VMM_CACHE_DISABLE) &&
         (flags & NOVA_VMM_WRITE_THROUGH)) return 0;
     return 1;
+}
+
+int nova_vmm_validate_uncached_alias(int mapped, uint64_t mapped_physical,
+                                     uint64_t requested_physical,
+                                     uint64_t effective_flags) {
+    if (!mapped) return 1;
+    if ((mapped_physical & ~UINT64_C(0xfff)) != requested_physical)
+        return 0;
+    return (effective_flags & NOVA_VMM_CACHE_DISABLE) != 0u;
 }

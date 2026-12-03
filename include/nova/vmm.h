@@ -32,6 +32,11 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
 int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address);
 int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
                        uint64_t *effective_flags);
+/* Reject conflicting HHDM aliases of MMIO pages with a different cache type. */
+int nova_vmm_validate_uncached_alias(int mapped, uint64_t mapped_physical,
+                                     uint64_t requested_physical,
+                                     uint64_t effective_flags);
+int nova_vmm_uncached_alias_safe(uint64_t physical_address);
 void nova_vmm_get_stats(struct nova_vmm_stats *stats);
 
 #endif

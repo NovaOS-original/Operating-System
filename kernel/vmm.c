@@ -353,6 +353,22 @@ done:
     return 1;
 }
 
+int nova_vmm_uncached_alias_safe(uint64_t physical_address) {
+    if (!vmm_ready || (physical_address & (X86_PAGE_SIZE - 1ull)) != 0u ||
+        (physical_address & ~physical_address_mask) != 0u ||
+        physical_address > UINT64_MAX - hhdm_offset)
+        return 0;
+
+    const uint64_t alias = hhdm_offset + physical_address;
+    if (!nova_vmm_is_canonical(alias)) return 0;
+
+    uint64_t translated = 0;
+    uint64_t effective_flags = 0;
+    const int mapped = nova_vmm_translate(alias, &translated, &effective_flags);
+    return nova_vmm_validate_uncached_alias(mapped, translated,
+                                             physical_address, effective_flags);
+}
+
 void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
     if (stats == NULL) return;
     stats->root_physical = root_physical;

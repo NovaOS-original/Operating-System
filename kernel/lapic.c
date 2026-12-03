@@ -81,6 +81,7 @@ int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base) {
     }
 
     uint64_t virtual_base = 0;
+    if (!nova_vmm_uncached_alias_safe(validated_base)) return 0;
     if (!find_free_mmio_virtual(&virtual_base)) return 0;
 
     if (!nova_vmm_map(virtual_base, validated_base,
