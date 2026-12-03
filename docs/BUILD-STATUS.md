@@ -1,21 +1,21 @@
 # Build status
 
-## v1.1 local APIC and MMIO foundation
+## v1.2 IOAPIC discovery and masked-routing foundation
 
-The VMM discovers memory-type entries from the active IA32_PAT MSR. It selects an explicit UC entry for MMIO and an optional WT entry for new mappings. Mapping flags are encoded into 4 KiB leaf PTE PAT/PWT/PCD bits; translation reports the effective type. If PAT is unsupported or no UC entry is available, APIC setup does not attempt an MMIO mapping.
+The ACPI MADT decoder now retains bounded IOAPIC records (hardware ID, physical MMIO address and GSI base) and ISA interrupt-source overrides. It validates entry lengths, the table checksum, and supported fields before publishing the topology. If record or override arrays are truncated, IOAPIC initialization fails closed.
 
-The local APIC initializer requires CPUID APIC support, a valid MADT LAPIC base and a matching IA32_APIC_BASE MSR value. It also checks whether the same physical page already has a direct-map/HHDM alias and refuses an uncached mapping if that alias is mapped with another cache type. It rejects x2APIC mode for this milestone, enables the global APIC bit when necessary, maps one MMIO page using the verified UC PAT entry, checks the ID/version registers, enables the software APIC bit and selects vector 255 as the spurious vector. The IDT dispatch path ignores vector 255 without sending an EOI.
+For each controller, the kernel checks the xAPIC is ready, the physical address is aligned and within the xAPIC MMIO range, no conflicting HHDM cache alias exists, and the page mapper can supply a verified UC mapping. It reads the IOAPIC ID and version, validates the redirection count and GSI range, and rejects overlapping GSI ranges.
 
-No IOAPIC redirection entries, APIC timer interrupts, IPIs or device IRQ routes are programmed. The existing legacy PIC/PIT tick remains in service.
+After validating all controllers, NOVA sets the mask bit in every redirection entry. It preserves existing vector, delivery and destination fields, verifies the masked bit and high-word readback, and does not unmask any route. The 8259 PIC/PIT remains the active timer path. ISA source override flags are decoded/validated only; they are not yet applied to IOAPIC routes.
 
 ## Verification
 
-Host tests cover PAT memory-type lookup, mapping-flag policy and LAPIC base/SVR policy. QEMU BIOS CI must verify normal kernel startup, ACPI MADT and PCI discovery, and local APIC register access/enablement. Earlier PMM/VMM/heap/GDT/IST/page-fault regression tests remain mandatory.
+Host tests cover ACPI RSDP/SDT and MADT checksums/bounds, MADT IOAPIC/override decoding, IOAPIC version/GSI range overlap, register-mask encoding and ISA override validation. QEMU Q35 BIOS CI must report successful local xAPIC initialization and that all available IOAPIC redirection entries are masked. Existing SHA-256, PMM, VMM/PAT, heap, GDT/TSS/IST and page-fault tests remain mandatory.
 
 ## Scope not completed
 
-No IOAPIC programming, APIC timer, SMP, PCIe ECAM, bridge resource allocation, storage/USB/input/display/network drivers, block layer, VFS/filesystem, userspace or desktop exists yet. The local APIC milestone is not a complete interrupt-controller or device-driver subsystem.
+No unmasked device IRQ, APIC timer, interrupt-source override programming, IPI, SMP, PCIe ECAM, bridge resource allocation, storage/USB/input/display/network drivers, block layer, VFS/filesystem, userspace or desktop exists yet. This milestone does not make NOVA a complete interrupt-controller or device-driver subsystem.
 
 ## Release discipline
 
-Do not begin Oracle VirtualBox acceptance testing until every required release item in `docs/RELEASE-GATE.md` has implementation and passing test evidence.
+Do not begin Oracle VirtualBox acceptance testing until every required item in `docs/RELEASE-GATE.md` has implementation and passing test evidence.

@@ -7,11 +7,14 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Complete separate architecture ports and CI for any additional promised target (AArch64, RISC-V 64, etc.). Do not advertise "all processors".
 - [ ] Verify BIOS and UEFI boot paths; recovery and panic behavior must be deterministic.
 - [x] Kernel GDT/TSS and 256-entry IDT with IST1/IST2/IST3 for double fault, NMI and page fault.
-- [x] Local xAPIC software enablement with MADT/MSR base validation and a UC PAT-backed MMIO mapping; vector 255 is handled as spurious.\n- [ ] IOAPIC route programming, interrupt-source overrides, APIC timer, SMP and per-CPU interrupt stacks.
+- [x] Local xAPIC software enablement with MADT/MSR base validation and a UC PAT-backed MMIO mapping; vector 255 is handled as spurious.
+- [x] IOAPIC controllers discovered through UC MMIO; IDs, versions and GSI ranges validated; all available redirection entries verified masked.
+- [ ] APIC timer, deliberate interrupt delivery/EOI tests, selected device routes and SMP per-CPU interrupt stacks.
 
 ## Memory and reliability
 - [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
-- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.\n- [ ] Complete PAT/memory-type and page-attribute audit of every existing mapping, beyond the checked local-APIC HHDM alias.
+- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.
+- [ ] Complete PAT/memory-type and page-attribute audit of every existing mapping, beyond the checked APIC HHDM aliases.
 - [ ] Complete address-space lifecycle, page-table reclamation and audit of every existing mapping.
 - [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
 - [ ] Heap guard pages, SMP locking, corruption hardening, fuzz/property tests and process arenas.
@@ -19,9 +22,9 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Deliberate double-fault injection and broader interrupt/fault-injection tests.
 
 ## OS services
-- [x] ACPI RSDP/SDT checksum validation and MADT topology discovery.
+- [x] ACPI RSDP/SDT checksum validation and MADT IOAPIC/ISA override topology decoding.
 - [x] Read-only PCI mechanism #1 enumeration (no BAR assignment or bus mastering).
-- [ ] PCIe ECAM, bridge resource management, APIC/IOAPIC setup and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
+- [ ] PCIe ECAM, bridge resource management, APIC timer/IRQ delivery and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
 - [ ] VFS, read/write filesystem, mount policy, file permissions and crash-safe behavior.
 - [ ] Ring-3 userspace, syscall ABI, scheduler, processes, threads and isolation.
 - [ ] Init/service manager, user accounts, login/session handling and persistent configuration.
@@ -51,4 +54,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. The v1.0 kernel adds bounded ACPI table validation/MADT reporting and read-only PCI configuration discovery. These are not drivers. APIC/SMP, PCIe ECAM/bridge resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.
+A checkbox is complete only when code exists and tests prove it. v1.2 adds validated ACPI IOAPIC topology and a UC-mapped IOAPIC driver that masks every available redirection entry. It does not enable device interrupts. APIC timer/IRQ delivery, SMP, PCIe resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.
