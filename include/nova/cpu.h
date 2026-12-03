@@ -6,6 +6,7 @@
 struct nova_cpu_info {
     char vendor[13];
     char brand[49];
+    uint8_t has_apic;
     uint8_t has_sse2;
     uint8_t has_avx;
     uint8_t has_nx;

@@ -6,12 +6,16 @@
 #define X86_PAGE_PRESENT (1ull << 0)
 #define X86_PAGE_WRITE   (1ull << 1)
 #define X86_PAGE_USER    (1ull << 2)
+#define X86_PAGE_PWT     (1ull << 3)
+#define X86_PAGE_PCD     (1ull << 4)
 #define X86_PAGE_LARGE   (1ull << 7)
 #define X86_PAGE_NX      (1ull << 63)
 #define X86_CR0_WP       (1ull << 16)
 #define X86_CR4_LA57     (1ull << 12)
 #define X86_EFER_NXE     (1ull << 11)
 #define X86_IA32_EFER    0xc0000080u
+#define X86_IA32_PAT     0x277u
+#define X86_PAGE_PAT_4K  (1ull << 7)
 #define X86_PAGE_SIZE    4096ull
 #define X86_MAX_PHYS_BITS 52u
 
@@ -24,6 +28,8 @@ static uint64_t unmap_operations;
 static uint8_t vmm_ready;
 static uint8_t nx_enabled;
 static uint8_t write_protect_enabled;
+static uint8_t pat_uc_index = 0xffu;
+static uint8_t pat_write_through_index = 0xffu;
 
 static void cpuid(uint32_t leaf, uint32_t subleaf,
                   uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
@@ -93,6 +99,25 @@ static int discover_physical_mask(uint64_t *mask) {
     if (bits > X86_MAX_PHYS_BITS) bits = X86_MAX_PHYS_BITS;
     *mask = ((1ull << bits) - 1ull) & ~(X86_PAGE_SIZE - 1ull);
     return 1;
+}
+
+static void discover_pat_memory_types(void) {
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    cpuid(1u, 0u, &a, &b, &c, &d);
+    if ((d & (1u << 16)) == 0u) return; /* CPUID.PAT */
+
+    const uint64_t pat = read_msr(X86_IA32_PAT);
+    if (!nova_vmm_find_pat_index(pat, 0u, &pat_uc_index))
+        pat_uc_index = 0xffu;
+    if (!nova_vmm_find_pat_index(pat, 4u, &pat_write_through_index))
+        pat_write_through_index = 0xffu;
+}
+
+static void apply_pat_index(uint64_t *entry, uint8_t index) {
+    if (entry == NULL) return;
+    if ((index & 1u) != 0u) *entry |= X86_PAGE_PWT;
+    if ((index & 2u) != 0u) *entry |= X86_PAGE_PCD;
+    if ((index & 4u) != 0u) *entry |= X86_PAGE_PAT_4K;
 }
 
 static int enable_nx_and_wp(void) {
@@ -188,6 +213,7 @@ int nova_vmm_init(uint64_t offset) {
     if ((read_cr4() & X86_CR4_LA57) != 0) return 0;
     if (!discover_physical_mask(&physical_address_mask)) return 0;
     if (!enable_nx_and_wp()) return 0;
+    discover_pat_memory_types();
 
     hhdm_offset = offset;
     root_physical = read_cr3() & physical_address_mask;
@@ -205,7 +231,10 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
         (virtual_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
         (physical_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
         (physical_address & ~physical_address_mask) != 0 ||
-        !nova_vmm_validate_flags(flags))
+        !nova_vmm_validate_flags(flags) ||
+        ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
+        ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
+         pat_write_through_index == 0xffu))
         return 0;
 
     const uint64_t saved_flags = irq_save();
@@ -220,6 +249,10 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
     uint64_t entry = physical_address | X86_PAGE_PRESENT;
     if ((flags & NOVA_VMM_WRITE) != 0) entry |= X86_PAGE_WRITE;
     if ((flags & NOVA_VMM_USER) != 0) entry |= X86_PAGE_USER;
+    if ((flags & NOVA_VMM_CACHE_DISABLE) != 0)
+        apply_pat_index(&entry, pat_uc_index);
+    else if ((flags & NOVA_VMM_WRITE_THROUGH) != 0)
+        apply_pat_index(&entry, pat_write_through_index);
     if ((flags & NOVA_VMM_EXECUTE) == 0) entry |= X86_PAGE_NX;
     *leaf = entry;
     invalidate_page(virtual_address);
@@ -265,6 +298,7 @@ int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
     };
     volatile uint64_t *table = root_table;
     int writable = 1, user = 1, executable = 1;
+    uint8_t leaf_pat_index = 0;
 
     for (size_t level = 0; level < 4u; ++level) {
         const uint64_t entry = table[indexes[level]];
@@ -277,17 +311,23 @@ int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
             *physical_address =
                 (entry & physical_address_mask & ~((1ull << 30) - 1ull)) |
                 (virtual_address & ((1ull << 30) - 1ull));
+            leaf_pat_index = (uint8_t)((((entry >> 12) & 1u) << 2) |
+                (((entry >> 4) & 1u) << 1) | ((entry >> 3) & 1u));
             goto done;
         }
         if (level == 2u && (entry & X86_PAGE_LARGE) != 0) {
             *physical_address =
                 (entry & physical_address_mask & ~((1ull << 21) - 1ull)) |
                 (virtual_address & ((1ull << 21) - 1ull));
+            leaf_pat_index = (uint8_t)((((entry >> 12) & 1u) << 2) |
+                (((entry >> 4) & 1u) << 1) | ((entry >> 3) & 1u));
             goto done;
         }
         if (level == 3u) {
             *physical_address = (entry & physical_address_mask) |
                                 (virtual_address & (X86_PAGE_SIZE - 1ull));
+            leaf_pat_index = (uint8_t)((((entry >> 7) & 1u) << 2) |
+                (((entry >> 4) & 1u) << 1) | ((entry >> 3) & 1u));
             goto done;
         }
 
@@ -303,9 +343,30 @@ done:
         if (writable) flags |= NOVA_VMM_WRITE;
         if (user) flags |= NOVA_VMM_USER;
         if (executable) flags |= NOVA_VMM_EXECUTE;
+        if (pat_uc_index != 0xffu && leaf_pat_index == pat_uc_index)
+            flags |= NOVA_VMM_CACHE_DISABLE;
+        else if (pat_write_through_index != 0xffu &&
+                 leaf_pat_index == pat_write_through_index)
+            flags |= NOVA_VMM_WRITE_THROUGH;
         *effective_flags = flags;
     }
     return 1;
+}
+
+int nova_vmm_uncached_alias_safe(uint64_t physical_address) {
+    if (!vmm_ready || (physical_address & (X86_PAGE_SIZE - 1ull)) != 0u ||
+        (physical_address & ~physical_address_mask) != 0u ||
+        physical_address > UINT64_MAX - hhdm_offset)
+        return 0;
+
+    const uint64_t alias = hhdm_offset + physical_address;
+    if (!nova_vmm_is_canonical(alias)) return 0;
+
+    uint64_t translated = 0;
+    uint64_t effective_flags = 0;
+    const int mapped = nova_vmm_translate(alias, &translated, &effective_flags);
+    return nova_vmm_validate_uncached_alias(mapped, translated,
+                                             physical_address, effective_flags);
 }
 
 void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
@@ -317,4 +378,6 @@ void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
     stats->nx_enabled = nx_enabled;
     stats->write_protect_enabled = write_protect_enabled;
     stats->four_level_paging = (uint8_t)((read_cr4() & X86_CR4_LA57) == 0);
+    stats->uncached_mapping_supported = (uint8_t)(pat_uc_index != 0xffu);
+    stats->write_through_supported = (uint8_t)(pat_write_through_index != 0xffu);
 }

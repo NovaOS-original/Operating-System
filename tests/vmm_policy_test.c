@@ -4,6 +4,16 @@
 #include "nova/vmm.h"
 
 int main(void) {
+    const uint64_t default_pat = 0x0007040600070406ull;
+    uint8_t pat_index = 0xffu;
+    assert(nova_vmm_find_pat_index(default_pat, 0u, &pat_index));
+    assert(pat_index == 3u);
+    assert(nova_vmm_find_pat_index(default_pat, 4u, &pat_index));
+    assert(pat_index == 1u);
+    assert(!nova_vmm_find_pat_index(default_pat, 2u, &pat_index));
+    assert(!nova_vmm_find_pat_index(UINT64_C(0x8080808080808080), 0u, &pat_index));
+    assert(!nova_vmm_find_pat_index(UINT64_C(0x8484848484848484), 4u, &pat_index));
+    assert(!nova_vmm_find_pat_index(default_pat, 0u, NULL));
     assert(nova_vmm_is_canonical(0x0000000000000000ull));
     assert(nova_vmm_is_canonical(0x00007fffffffffffull));
     assert(nova_vmm_is_canonical(0xffff800000000000ull));
@@ -18,6 +28,16 @@ int main(void) {
     assert(nova_vmm_validate_flags(NOVA_VMM_USER | NOVA_VMM_WRITE));
     assert(nova_vmm_validate_flags(NOVA_VMM_USER | NOVA_VMM_EXECUTE));
     assert(!nova_vmm_validate_flags(NOVA_VMM_WRITE | NOVA_VMM_EXECUTE));
+    assert(nova_vmm_validate_flags(NOVA_VMM_CACHE_DISABLE));
+    assert(nova_vmm_validate_flags(NOVA_VMM_WRITE_THROUGH));
+    assert(nova_vmm_validate_flags(NOVA_VMM_WRITE | NOVA_VMM_CACHE_DISABLE));
+    assert(!nova_vmm_validate_flags(NOVA_VMM_CACHE_DISABLE | NOVA_VMM_WRITE_THROUGH));
+    assert(nova_vmm_validate_uncached_alias(0, 0u, 0xfee00000u, 0u));
+    assert(nova_vmm_validate_uncached_alias(1, 0xfee00000u, 0xfee00000u,
+                                             NOVA_VMM_CACHE_DISABLE));
+    assert(!nova_vmm_validate_uncached_alias(1, 0xfee00000u, 0xfee00000u, 0u));
+    assert(!nova_vmm_validate_uncached_alias(1, 0xfee01000u, 0xfee00000u,
+                                              NOVA_VMM_CACHE_DISABLE));
     assert(!nova_vmm_validate_flags(1ull << 20));
 
     puts("Virtual-memory canonical-address and W^X policy tests passed.");

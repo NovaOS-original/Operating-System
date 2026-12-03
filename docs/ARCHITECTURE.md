@@ -1,29 +1,32 @@
 # NOVA OS architecture baseline
 
-## Current implementation (v1.0 development branch)
+## Current implementation (v1.1 development branch)
 
 NOVA is a freestanding x86_64 kernel loaded by Limine. It remains an early kernel development environment, not a complete general-purpose operating system.
 
-- **CPU entry:** private 64 KiB stack, kernel GDT, 64-bit TSS, 256-entry IDT, dedicated IST1/IST2/IST3 stacks and serial exception diagnostics.
-- **Interrupts:** legacy 8259 PIC remapping and 100 Hz PIT timer. APIC/IOAPIC routing and SMP are not implemented.
-- **Memory:** bitmap-backed PMM, four-level active-address-space VMM and bounded 16 MiB kernel heap. No separate process address spaces yet.
-- **ACPI:** requests the Limine RSDP using protocol base revision 3, where the response gives a physical address. It maps firmware table pages temporarily through a read-only, NX virtual mapping instead of assuming ACPI memory is in the HHDM. It validates RSDP, RSDT/XSDT and referenced SDT checksums/lengths, then reports MADT local APIC, IOAPIC and interrupt-source-override entries and presence of FADT, HPET and MCFG.
-- **PCI:** performs read-only PCI configuration mechanism #1 reads through ports CF8/CFC for buses 0–255, decodes BDF/vendor/device/class data and retains the first 32 entries for reporting. It does not write configuration space, allocate BARs, enable bus mastering or load drivers.
+- **CPU entry:** private stack, kernel GDT, 64-bit TSS, 256-entry IDT, dedicated IST1/IST2/IST3 stacks and serial exception diagnostics.
+- **Legacy interrupts:** 8259 PIC remapping and a 100 Hz PIT timer remain active. APIC timer and IOAPIC routing are not configured.
+- **Memory:** bitmap-backed PMM, four-level active-address-space VMM and bounded page-backed kernel heap. No process address spaces yet.
+- **Cache attributes:** VMM reads the active IA32_PAT MSR and locates an explicit UC entry and optional WT entry. New 4 KiB mappings encode the corresponding PAT/PWT/PCD bits and translation reports the effective memory type. If no UC PAT entry exists, an uncached mapping request is rejected. Before mapping local APIC MMIO, the kernel checks the HHDM alias and refuses to create a conflicting cache-type alias.
+- **ACPI:** RSDP/SDT physical pages are temporarily mapped read-only/NX; RSDP, RSDT/XSDT and table checksums/lengths are validated, with MADT topology discovery.
+- **PCI:** read-only configuration mechanism #1 scans buses 0–255, retains the first 32 BDF/vendor/device/class records and never writes configuration space or enables bus mastering.
+- **Local APIC:** only xAPIC MMIO mode is enabled. The MADT LAPIC address must match the physical base in IA32_APIC_BASE; x2APIC mode is rejected for now. The MMIO page is mapped using a verified UC PAT entry, and the APIC software-enable bit/spurious vector are checked. Vector 255 is handled without EOI. NOVA does not configure any IOAPIC routes.
 - **Input/display:** polling PS/2 keyboard, COM1 serial and a basic framebuffer terminal.
 
 ## Important hardware boundaries
 
-ACPI parsing is not an AML interpreter or power-management driver. MADT parsing identifies interrupt topology but does not program APIC/IOAPIC registers. PCI mechanism #1 scans standard configuration space only; PCIe ECAM, extended configuration space, bridge resource assignment and device drivers remain future work. No DMA-capable driver is enabled by this milestone.
+ACPI MADT parsing does not program an IOAPIC. Local APIC software enablement does not set up timer interrupts, IPI delivery, SMP or device IRQ routing. PCI discovery does not initialize devices. No DMA-capable driver is enabled.
 
 ## Planned kernel layers
 
-1. PCIe ECAM, PCI bridge/resource discovery, ACPI AML subset and APIC/IOAPIC interrupt routing.
-2. Storage, USB, keyboard, mouse, graphics and audio drivers.
-3. VFS, block layer and filesystems.
-4. Ring-3 transition, syscall ABI, scheduler, processes and capability-based permissions.
-5. NIC drivers, packet buffers, TCP/IP, DNS, TLS and an active firewall.
-6. Executable loaders and ABI compatibility services.
-7. Compositor, window manager, desktop shell, accessibility and applications.
+1. IOAPIC redirection entries, interrupt-source overrides, APIC timer and EOI policy.
+2. PCIe ECAM, bridge resource discovery, ACPI AML subset and device drivers.
+3. Storage, USB, keyboard, mouse, graphics and audio drivers.
+4. VFS, block layer and filesystems.
+5. Ring-3 transition, syscall ABI, scheduler, processes and capability-based permissions.
+6. NIC drivers, packet buffers, TCP/IP, DNS, TLS and an active firewall.
+7. Executable loaders and ABI compatibility services.
+8. Compositor, window manager, desktop shell, accessibility and applications.
 
 ## Architecture strategy
 

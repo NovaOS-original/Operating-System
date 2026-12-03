@@ -7,11 +7,11 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Complete separate architecture ports and CI for any additional promised target (AArch64, RISC-V 64, etc.). Do not advertise "all processors".
 - [ ] Verify BIOS and UEFI boot paths; recovery and panic behavior must be deterministic.
 - [x] Kernel GDT/TSS and 256-entry IDT with IST1/IST2/IST3 for double fault, NMI and page fault.
-- [ ] APIC/IOAPIC, SMP and per-CPU interrupt stacks.
+- [x] Local xAPIC software enablement with MADT/MSR base validation and a UC PAT-backed MMIO mapping; vector 255 is handled as spurious.\n- [ ] IOAPIC route programming, interrupt-source overrides, APIC timer, SMP and per-CPU interrupt stacks.
 
 ## Memory and reliability
 - [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
-- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.
+- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.\n- [ ] Complete PAT/memory-type and page-attribute audit of every existing mapping, beyond the checked local-APIC HHDM alias.
 - [ ] Complete address-space lifecycle, page-table reclamation and audit of every existing mapping.
 - [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
 - [ ] Heap guard pages, SMP locking, corruption hardening, fuzz/property tests and process arenas.

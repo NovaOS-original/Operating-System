@@ -30,6 +30,7 @@ void nova_cpu_detect(struct nova_cpu_info *info) {
 
     if (maximum_basic >= 1) {
         cpuid(1, 0, &a, &b, &c, &d);
+        info->has_apic = (uint8_t)((d >> 9) & 1u);
         info->has_sse2 = (uint8_t)((d >> 26) & 1u);
         info->has_aes = (uint8_t)((c >> 25) & 1u);
         info->has_avx = (uint8_t)((c >> 28) & 1u);

@@ -20,7 +20,7 @@
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
 - [ ] Dedicated double-fault injection test
-- [ ] Local APIC/IOAPIC and SMP discovery/per-CPU interrupt stacks
+- [ ] Local APIC/IOAPIC timer routing and SMP interrupt setup
 
 ## M3 — Memory management
 - [x] Physical page allocator restricted to USABLE ranges
@@ -29,6 +29,8 @@
 - [x] Four-level page-table walk for the active address space
 - [x] Map, translate, unmap and local TLB invalidation
 - [x] NXE and CR0.WP enablement; reject W+X on new mappings
+- [x] PAT discovery and selection of UC/WT memory types for new mappings
+- [x] Reject local-APIC MMIO when the existing HHDM alias has a conflicting cache type
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
 - [ ] Page-table-page reclamation and virtual address-space lifecycle
 - [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit
@@ -40,9 +42,12 @@
 - [x] RSDP and RSDT/XSDT checksum and length validation
 - [x] MADT local-APIC/IOAPIC topology discovery; FADT/HPET/MCFG presence reporting
 - [x] Read-only PCI configuration mechanism #1 enumeration across all 256 buses
+- [x] Local xAPIC software enablement with MADT/MSR base validation and a PAT-backed UC mapping
+- [x] Dedicated spurious APIC vector handler; no EOI is issued for vector 255
+- [ ] IOAPIC programming, interrupt-source overrides, APIC timer and device IRQ routing
 - [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
 - [ ] ACPI namespace/AML interpreter and power-management interfaces
-- [ ] Local APIC/IOAPIC driver and interrupt routing
+- [ ] SMP discovery, per-CPU interrupt routing and synchronization
 - [ ] Keyboard/mouse, display and block-device drivers
 - [ ] VFS and initial read-only filesystem
 - [ ] Writable filesystem, mount permissions and crash-safe writes
