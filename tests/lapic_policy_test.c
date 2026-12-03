@@ -24,8 +24,8 @@ int main(void) {
         0xfee00000u, PHYSICAL_MASK, 1u, &base));
     assert(!nova_lapic_validate_base(0xfee00000u,
         0xfee00000u, PHYSICAL_MASK, 0u, &base));
-    assert(!nova_lapic_validate_base(0x1fee00000u,
-        0x1fee00000u, PHYSICAL_MASK, 1u, &base));
+    assert(!nova_lapic_validate_base(0x100fee00000ull,
+        0x100fee00000ull, PHYSICAL_MASK, 1u, &base));
     assert(!nova_lapic_validate_base(0x1000000000000000ull,
         0x1000000000000000ull, PHYSICAL_MASK, 1u, &base));
 
