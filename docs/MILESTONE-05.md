@@ -6,6 +6,7 @@
 - Locate an actual UC entry and optional WT entry.
 - Encode memory-type indices using leaf PTE PAT/PWT/PCD bits for new 4 KiB mappings.
 - Refuse UC mappings when the active PAT table has no UC entry.
+- Reject local-APIC MMIO mapping when the physical page already has an HHDM alias without the same verified UC memory type.
 - Expose effective cache attributes through the page-translation API.
 - Host tests verify default PAT UC/WT selection and missing-type behavior.
 

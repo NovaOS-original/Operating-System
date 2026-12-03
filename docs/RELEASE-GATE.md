@@ -11,7 +11,7 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 
 ## Memory and reliability
 - [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
-- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.\n- [ ] Complete PAT/memory-type and page-attribute audit of every existing mapping.
+- [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.\n- [ ] Complete PAT/memory-type and page-attribute audit of every existing mapping, beyond the checked local-APIC HHDM alias.
 - [ ] Complete address-space lifecycle, page-table reclamation and audit of every existing mapping.
 - [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
 - [ ] Heap guard pages, SMP locking, corruption hardening, fuzz/property tests and process arenas.

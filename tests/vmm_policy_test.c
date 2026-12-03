@@ -11,8 +11,8 @@ int main(void) {
     assert(nova_vmm_find_pat_index(default_pat, 4u, &pat_index));
     assert(pat_index == 1u);
     assert(!nova_vmm_find_pat_index(default_pat, 2u, &pat_index));
-    assert(!nova_vmm_find_pat_index(UINT64_C(0x80), 0u, &pat_index));
-    assert(!nova_vmm_find_pat_index(UINT64_C(0x84), 4u, &pat_index));
+    assert(!nova_vmm_find_pat_index(UINT64_C(0x8080808080808080), 0u, &pat_index));
+    assert(!nova_vmm_find_pat_index(UINT64_C(0x8484848484848484), 4u, &pat_index));
     assert(!nova_vmm_find_pat_index(default_pat, 0u, NULL));
     assert(nova_vmm_is_canonical(0x0000000000000000ull));
     assert(nova_vmm_is_canonical(0x00007fffffffffffull));

@@ -8,7 +8,7 @@ NOVA OS is an independent operating-system research project. Its current impleme
 - Kernel GDT/TSS, IDT, dedicated IST stacks, exception diagnostics and 100 Hz PIT timer
 - Bitmap-backed physical page allocator with release/reuse and double-free rejection
 - Four-level page mapper with NXE, CR0.WP, W+X checks and active PAT-derived cache types
-- PAT-verified UC and WT mappings, so hardware MMIO can be mapped with an explicit memory type
+- PAT-verified UC and WT mappings, including a check that rejects a conflicting write-back HHDM alias before MMIO use
 - Bounded page-backed kernel heap with alignment, split/coalesce, growth and invalid/double-free checks
 - ACPI RSDP/SDT validation and MADT topology discovery
 - Read-only PCI configuration mechanism #1 enumeration

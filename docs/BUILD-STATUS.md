@@ -4,7 +4,7 @@
 
 The VMM discovers memory-type entries from the active IA32_PAT MSR. It selects an explicit UC entry for MMIO and an optional WT entry for new mappings. Mapping flags are encoded into 4 KiB leaf PTE PAT/PWT/PCD bits; translation reports the effective type. If PAT is unsupported or no UC entry is available, APIC setup does not attempt an MMIO mapping.
 
-The local APIC initializer requires CPUID APIC support, a valid MADT LAPIC base and a matching IA32_APIC_BASE MSR value. It rejects x2APIC mode for this milestone, enables the global APIC bit when necessary, maps one MMIO page using the verified UC PAT entry, checks the ID/version registers, enables the software APIC bit and selects vector 255 as the spurious vector. The IDT dispatch path ignores vector 255 without sending an EOI.
+The local APIC initializer requires CPUID APIC support, a valid MADT LAPIC base and a matching IA32_APIC_BASE MSR value. It also checks whether the same physical page already has a direct-map/HHDM alias and refuses an uncached mapping if that alias is mapped with another cache type. It rejects x2APIC mode for this milestone, enables the global APIC bit when necessary, maps one MMIO page using the verified UC PAT entry, checks the ID/version registers, enables the software APIC bit and selects vector 255 as the spurious vector. The IDT dispatch path ignores vector 255 without sending an EOI.
 
 No IOAPIC redirection entries, APIC timer interrupts, IPIs or device IRQ routes are programmed. The existing legacy PIC/PIT tick remains in service.
 

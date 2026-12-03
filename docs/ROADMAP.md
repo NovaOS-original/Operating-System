@@ -30,6 +30,7 @@
 - [x] Map, translate, unmap and local TLB invalidation
 - [x] NXE and CR0.WP enablement; reject W+X on new mappings
 - [x] PAT discovery and selection of UC/WT memory types for new mappings
+- [x] Reject local-APIC MMIO when the existing HHDM alias has a conflicting cache type
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
 - [ ] Page-table-page reclamation and virtual address-space lifecycle
 - [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit

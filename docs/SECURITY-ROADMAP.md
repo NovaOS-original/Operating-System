@@ -7,7 +7,7 @@
 - Page-fault CR2/cause diagnostics and QEMU IST3 fault injection.
 - Bitmap ownership tracking for physical frames, restricted to usable Limine memory-map ranges; invalid and double frees are rejected.
 - Four-level virtual mapper with EFER.NXE and CR0.WP enabled; new mappings reject W+X.
-- Active IA32_PAT inspection and explicit UC/WT entry selection for new mappings; MMIO setup is rejected when no UC entry is available.
+- Active IA32_PAT inspection and explicit UC/WT entry selection for new mappings; MMIO setup is rejected when no UC entry is available or a conflicting mapped HHDM alias exists.
 - Bounded kernel heap with alignment, coalescing, growth and invalid/double-free rejection.
 - ACPI table reads through temporary read-only, NX mappings with checksum/bounds validation.
 - Read-only PCI configuration-space discovery; the scanner does not configure BARs or enable bus mastering.
