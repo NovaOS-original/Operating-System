@@ -13,13 +13,14 @@
 - Read-only PCI configuration-space discovery; the scanner does not configure BARs or enable bus mastering.
 - Local xAPIC software enablement with verified UC memory mapping and a dedicated spurious vector handler.
 - IOAPIC controller discovery through UC MMIO mappings, range validation, and a verified mask bit on all supported redirection entries; no device route is unmasked.
+- PIT-calibrated local APIC periodic timer with a dedicated vector and local EOI path; IOAPIC device interrupts remain masked.
 
-These are foundations, not a hardened security model. All bootloader-provided mappings have not been audited for W^X. SMEP/SMAP are detected but remain disabled. There is no ring-3 boundary, process isolation, APIC timer/IOAPIC device interrupt delivery, SMP synchronization, DMA isolation policy, active firewall or independent security review.
+These are foundations, not a hardened security model. All bootloader-provided mappings have not been audited for W^X. SMEP/SMAP are detected but remain disabled. There is no ring-3 boundary, process isolation, device interrupt delivery, APIC IPI/SMP synchronization, DMA isolation policy, active firewall or independent security review.
 
 ## Required before describing NOVA as hardened
 
 1. Dedicated double-fault and broader exception/fault-injection tests.
-2. APIC timer, carefully selected IRQ routing, EOI handling, SMP-safe interrupt routing, PMM/heap/page-table locks and per-CPU stacks.
+2. Carefully selected device IRQ routing, interrupt-source override programming, SMP-safe interrupt routing, PMM/heap/page-table locks and per-CPU stacks.
 3. Complete page-table lifecycle, address-space management, W^X audit of all mappings, guard pages and kernel heap hardening.
 4. DMA/IOMMU isolation before enabling bus mastering or DMA-capable drivers.
 5. Validate copy-on-user and system-call pointer checking before enabling user applications.
@@ -34,4 +35,4 @@ Do not store secrets or use this kernel for sensitive workloads.
 
 ## Terminal tools
 
-Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm`, `vmm`, `heap`, `acpi`, `pci`, `lapic` and `ioapic` (IOAPIC status and masked-route counts only). `netcheck` and `firewall` remain readiness reports only.
+Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm`, `vmm`, `heap`, `acpi`, `pci`, `lapic` (local APIC and timer status) and `ioapic` (controller status and masked-route counts). `netcheck` and `firewall` remain readiness reports only.

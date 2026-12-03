@@ -5,5 +5,6 @@
 
 void nova_interrupt_init(void);
 uint64_t nova_timer_ticks(void);
+uint64_t nova_apic_timer_ticks(void);
 
 #endif

@@ -23,6 +23,16 @@ enum nova_lapic_status {
     NOVA_LAPIC_SPURIOUS_VECTOR_FAILED = 14
 };
 
+enum nova_lapic_timer_status {
+    NOVA_LAPIC_TIMER_NOT_ATTEMPTED = 0,
+    NOVA_LAPIC_TIMER_READY = 1,
+    NOVA_LAPIC_TIMER_BAD_FREQUENCY = 2,
+    NOVA_LAPIC_TIMER_INTERRUPTS_DISABLED = 3,
+    NOVA_LAPIC_TIMER_COUNTER_INVALID = 4,
+    NOVA_LAPIC_TIMER_CALIBRATION_FAILED = 5,
+    NOVA_LAPIC_TIMER_DELIVERY_FAILED = 6
+};
+
 struct nova_lapic_summary {
     uint64_t physical_base;
     uint64_t virtual_base;
@@ -31,6 +41,10 @@ struct nova_lapic_summary {
     uint8_t enabled;
     uint8_t x2apic_mode;
     uint8_t status;
+    uint8_t timer_ready;
+    uint8_t timer_status;
+    uint32_t timer_frequency_hz;
+    uint32_t timer_initial_count;
 };
 
 /* Pure helpers for validation and SVR setup, covered by host tests. */
@@ -41,8 +55,16 @@ int nova_lapic_validate_base(uint64_t madt_base,
                              uint64_t *validated_base);
 uint32_t nova_lapic_enable_svr(uint32_t current_value,
                                uint8_t spurious_vector);
+int nova_lapic_timer_calibrate_count(uint32_t elapsed_count,
+                                     uint32_t reference_ticks,
+                                     uint32_t reference_hz,
+                                     uint32_t target_hz,
+                                     uint32_t *initial_count);
 
 int nova_lapic_init(uint8_t cpu_has_apic, uint64_t madt_local_apic_base);
+int nova_lapic_timer_init(uint32_t frequency_hz);
+void nova_lapic_timer_stop(void);
+void nova_lapic_eoi(void);
 void nova_lapic_get_summary(struct nova_lapic_summary *summary);
 
 #endif

@@ -9,6 +9,17 @@
 
 int main(void) {
     uint64_t base = 0;
+    uint32_t reload = 0;
+    assert(nova_lapic_timer_calibrate_count(312500u, 5u, 100u, 100u, &reload));
+    assert(reload == 62500u);
+    assert(nova_lapic_timer_calibrate_count(625000u, 5u, 100u, 50u, &reload));
+    assert(reload == 250000u);
+    assert(!nova_lapic_timer_calibrate_count(0u, 5u, 100u, 100u, &reload));
+    assert(!nova_lapic_timer_calibrate_count(312500u, 0u, 100u, 100u, &reload));
+    assert(!nova_lapic_timer_calibrate_count(312500u, 5u, 0u, 100u, &reload));
+    assert(!nova_lapic_timer_calibrate_count(312500u, 5u, 100u, 0u, &reload));
+    assert(!nova_lapic_timer_calibrate_count(UINT32_MAX, 1u, UINT32_MAX, 1u, &reload));
+    assert(!nova_lapic_timer_calibrate_count(312500u, 5u, 100u, 100u, NULL));
 
     assert(nova_lapic_validate_base(0xfee00000u,
         0xfee00000u | APIC_ENABLE, PHYSICAL_MASK, 1u, &base));

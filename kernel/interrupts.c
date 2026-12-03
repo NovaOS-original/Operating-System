@@ -3,6 +3,7 @@
 #include "nova/interrupts.h"
 #include "nova/gdt.h"
 #include "nova/serial.h"
+#include "nova/lapic.h"
 
 #define IDT_ENTRIES 256u
 #define PIT_INPUT_HZ 1193182u
@@ -35,7 +36,9 @@ struct interrupt_frame {
 
 static struct idt_entry idt[IDT_ENTRIES] __attribute__((aligned(16)));
 static volatile uint64_t timer_ticks;
+static volatile uint64_t apic_timer_tick_count;
 extern void *nova_isr_stub_table[48];
+extern void isr64(void);
 extern void isr255(void);
 
 static inline void outb(uint16_t port, uint8_t value) {
@@ -144,6 +147,12 @@ void nova_interrupt_dispatch(struct interrupt_frame *frame) {
     /* APIC spurious vector: do not send an EOI. */
     if (frame->vector == 255u) return;
 
+    if (frame->vector == 64u) {
+        ++apic_timer_tick_count;
+        nova_lapic_eoi();
+        return;
+    }
+
     if (frame->vector < 32u || frame->vector >= 48u) {
         fatal_exception(frame);
     }
@@ -175,6 +184,7 @@ void nova_interrupt_init(void) {
         set_gate((uint8_t)vector, (uintptr_t)nova_isr_stub_table[vector],
                  code_selector, ist);
     }
+    set_gate(64u, (uintptr_t)isr64, code_selector, 0u);
 
     const struct idt_pointer idtr = {
         .limit = (uint16_t)(sizeof(idt) - 1u),
@@ -195,4 +205,8 @@ void nova_interrupt_init(void) {
 
 uint64_t nova_timer_ticks(void) {
     return timer_ticks;
+}
+
+uint64_t nova_apic_timer_ticks(void) {
+    return apic_timer_tick_count;
 }
