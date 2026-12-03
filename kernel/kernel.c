@@ -12,6 +12,7 @@
 #include "nova/sha256.h"
 #include "nova/acpi.h"
 #include "nova/pci.h"
+#include "nova/lapic.h"
 
 LIMINE_REQUESTS_START_MARKER
 static volatile uint64_t limine_requests_start[] = {
@@ -283,6 +284,22 @@ static void print_pci_summary(void) {
     }
 }
 
+static void print_lapic_summary(void) {
+    struct nova_lapic_summary summary;
+    nova_lapic_get_summary(&summary);
+    if (!summary.enabled) {
+        console_write("Local APIC: not enabled (xAPIC MMIO unavailable or unsupported).\n");
+        return;
+    }
+    console_write("Local APIC: xAPIC MMIO enabled; APIC ID ");
+    print_unsigned(summary.apic_id);
+    console_write("; version 0x");
+    print_hex_byte((uint8_t)(summary.version & 0xffu));
+    console_write("; physical base 0x");
+    print_hex64(summary.physical_base);
+    console_write("; NOVA has not configured IOAPIC routes.\n");
+}
+
 static void print_cpu(void) {
     console_write("CPU vendor: ");
     console_write(cpu_info.vendor);
@@ -335,6 +352,7 @@ static void print_help(void) {
     console_write("  heap             Kernel heap allocator status\n");
     console_write("  acpi             Validated ACPI firmware tables and MADT summary\n");
     console_write("  pci              PCI device discovery report\n");
+    console_write("  lapic            Local APIC status and routing state\n");
     console_write("  vm               Virtual-machine capability report\n");
     console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
@@ -410,7 +428,7 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 1.0-dev - ACPI and PCI discovery foundation\n");
+        console_write("NOVA OS 1.1-dev - local APIC MMIO foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
@@ -419,6 +437,7 @@ static void execute_command(char *line) {
     else if (text_equal(command, "HEAP")) print_heap_summary();
     else if (text_equal(command, "ACPI")) print_acpi_summary();
     else if (text_equal(command, "PCI")) print_pci_summary();
+    else if (text_equal(command, "LAPIC")) print_lapic_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -535,7 +554,7 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 1.0-dev\n");
+    console_write("\nNOVA OS 1.1-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
@@ -578,6 +597,18 @@ void kernel_main(void) {
     int acpi_ready = 0;
     if (vmm_ready && rsdp_request.response != NULL)
         acpi_ready = nova_acpi_init(rsdp_request.response->address);
+    int lapic_ready = 0;
+    if (acpi_ready && cpu_info.has_apic) {
+        struct nova_acpi_summary acpi_lapic;
+        nova_acpi_get_summary(&acpi_lapic);
+        if (acpi_lapic.found_madt)
+            lapic_ready = nova_lapic_init(cpu_info.has_apic,
+                                          acpi_lapic.local_apic_physical_address);
+    }
+    console_write(lapic_ready ?
+        "Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\\n" :
+        "Local APIC: not enabled (xAPIC MMIO unavailable or unsupported).\\n");
+
     const int pci_device_count = nova_pci_scan();
     int acpi_madt_ready = 0;
     if (acpi_ready) {

@@ -1,4 +1,4 @@
-name: NOVA OS ACPI PCI discovery build and QEMU smoke test
+name: NOVA OS local APIC and MMIO foundation build and QEMU smoke test
 
 on:
   push:
@@ -38,6 +38,7 @@ jobs:
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
+             grep -q "Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes" build/qemu-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-serial.log; then
             echo "NOVA OS GDT/TSS/IST and kernel boot markers found."
           else
@@ -71,7 +72,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novaos-v1.0-x86_64
+          name: novaos-v1.1-x86_64
           path: |
             build/kernel.elf
             build/novaos.iso

@@ -1,19 +1,21 @@
 # Build status
 
-## v1.0 ACPI/PCI discovery milestone
+## v1.1 local APIC and MMIO foundation
 
-The kernel requests the Limine RSDP response. With the project's current base revision 3, the returned RSDP address is physical; ACPI tables are not assumed to be present in the HHDM. NOVA maps each source page into a temporary read-only, NX virtual slot, copies it, then removes the mapping.
+The VMM discovers memory-type entries from the active IA32_PAT MSR. It selects an explicit UC entry for MMIO and an optional WT entry for new mappings. Mapping flags are encoded into 4 KiB leaf PTE PAT/PWT/PCD bits; translation reports the effective type. If PAT is unsupported or no UC entry is available, APIC setup does not attempt an MMIO mapping.
 
-The ACPI parser validates RSDP checksums and length, selects XSDT when a valid extended RSDP is available or falls back to RSDT, validates table headers/checksums and inspects MADT entries for enabled local APICs, IOAPICs and interrupt-source overrides. FADT, HPET and MCFG table presence is reported.
+The local APIC initializer requires CPUID APIC support, a valid MADT LAPIC base and a matching IA32_APIC_BASE MSR value. It rejects x2APIC mode for this milestone, enables the global APIC bit when necessary, maps one MMIO page using the verified UC PAT entry, checks the ID/version registers, enables the software APIC bit and selects vector 255 as the spurious vector. The IDT dispatch path ignores vector 255 without sending an EOI.
 
-The PCI enumerator performs read-only configuration mechanism #1 accesses across 256 buses, records BDF/vendor/device/class information and retains up to 32 device records for shell output. It does not configure resources or initialize devices.
+No IOAPIC redirection entries, APIC timer interrupts, IPIs or device IRQ routes are programmed. The existing legacy PIC/PIT tick remains in service.
 
-Host CI adds RSDP/SDT checksum and bounds tests plus PCI configuration decoding tests. QEMU BIOS CI must observe a validated ACPI MADT and at least one enumerated PCI function.
+## Verification
+
+Host tests cover PAT memory-type lookup, mapping-flag policy and LAPIC base/SVR policy. QEMU BIOS CI must verify normal kernel startup, ACPI MADT and PCI discovery, and local APIC register access/enablement. Earlier PMM/VMM/heap/GDT/IST/page-fault regression tests remain mandatory.
 
 ## Scope not completed
 
-No AML interpreter, APIC/IOAPIC programming, PCIe ECAM, bridge resource allocation, DMA policy, storage/USB/input/display/network drivers, block layer or filesystem exists yet. The discovery milestone is not a device-driver milestone.
+No IOAPIC programming, APIC timer, SMP, PCIe ECAM, bridge resource allocation, storage/USB/input/display/network drivers, block layer, VFS/filesystem, userspace or desktop exists yet. The local APIC milestone is not a complete interrupt-controller or device-driver subsystem.
 
 ## Release discipline
 
-Do not begin Oracle VirtualBox acceptance testing until every required release item in `docs/RELEASE-GATE.md` has implementation and passing test evidence. A successful compile is not a boot test. A QEMU test is not a physical-device test.
+Do not begin Oracle VirtualBox acceptance testing until every required release item in `docs/RELEASE-GATE.md` has implementation and passing test evidence.

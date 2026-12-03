@@ -2,20 +2,21 @@
 
 NOVA OS is an independent operating-system research project. Its current implementation is a 64-bit x86_64 kernel loaded by Limine. It is being developed in milestones and is not yet a complete desktop operating system.
 
-## v1.0 development foundation
+## v1.1 development foundation
 
-- x86_64 ELF kernel with a private stack and hybrid Limine BIOS/UEFI ISO
-- Framebuffer console, polling PS/2 keyboard path and COM1 serial input/output
-- CPU feature reporting, kernel GDT/TSS, IDT, exception diagnostics and dedicated IST stacks
-- 100 Hz PIT timer with QEMU boot verification
+- x86_64 ELF kernel with hybrid Limine BIOS/UEFI ISO, framebuffer console and PS/2/serial input
+- Kernel GDT/TSS, IDT, dedicated IST stacks, exception diagnostics and 100 Hz PIT timer
 - Bitmap-backed physical page allocator with release/reuse and double-free rejection
-- Four-level virtual page mapper with NXE, CR0.WP and W+X rejection
+- Four-level page mapper with NXE, CR0.WP, W+X checks and active PAT-derived cache types
+- PAT-verified UC and WT mappings, so hardware MMIO can be mapped with an explicit memory type
 - Bounded page-backed kernel heap with alignment, split/coalesce, growth and invalid/double-free checks
-- ACPI RSDP and RSDT/XSDT checksum validation, MADT topology discovery
-- Read-only PCI configuration mechanism #1 enumeration across buses 0–255
-- Host-side policy tests and QEMU boot/fault-injection CI
+- ACPI RSDP/SDT validation and MADT topology discovery
+- Read-only PCI configuration mechanism #1 enumeration
+- Local xAPIC MMIO initialization using a validated MADT/IA32_APIC_BASE match and a PAT-backed UC mapping
+- APIC spurious vector handling; NOVA does not configure IOAPIC routes in this milestone
+- Host-side policy tests and QEMU boot/fault-injection checks
 
-The ACPI/PCI milestone is discovery only. NOVA does not yet have APIC/IOAPIC routing, device drivers, a block layer, filesystem, USB stack, network stack, active firewall, ring-3 applications, scheduler, application compatibility layers or desktop compositor.
+The local APIC milestone does not yet implement IOAPIC routing, APIC timers, SMP, device interrupt handlers, PCIe ECAM, device drivers, storage, filesystems, USB, networking, user applications, scheduler, compatibility layers or desktop compositor.
 
 ## Build
 
@@ -32,13 +33,13 @@ For a cross compiler, use `make CROSS=x86_64-elf- kernel`.
 
 ## Terminal commands
 
-`help`, `cpu`, `memory`, `pmm`, `vmm`, `heap`, `acpi`, `pci`, `vm`, `uptime`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`.
+`help`, `cpu`, `memory`, `pmm`, `vmm`, `heap`, `acpi`, `pci`, `lapic`, `vm`, `uptime`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`.
 
-The `pci` command reports discovered devices. It does not configure BARs, enable bus mastering or load drivers.
+The `pci` command reports discovered devices; it does not configure BARs, enable bus mastering or load drivers. The `lapic` command reports local APIC status; it does not configure IOAPIC routes.
 
 ## Oracle VirtualBox status
 
-**Do not start VirtualBox acceptance testing yet.** The remaining release gate includes device drivers, storage/filesystems, userspace/process isolation, networking/security, compatibility layers, graphics desktop, more fault tests and BIOS/UEFI validation. See [docs/RELEASE-GATE.md](docs/RELEASE-GATE.md).
+**Do not start VirtualBox acceptance testing yet.** The remaining release gate includes IOAPIC/APIC timer routing, SMP, device drivers, storage/filesystems, userspace/process isolation, networking/security, compatibility layers, graphics desktop and BIOS/UEFI/hardware validation. See [docs/RELEASE-GATE.md](docs/RELEASE-GATE.md).
 
 ## Compatibility and security
 

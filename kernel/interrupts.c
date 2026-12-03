@@ -141,6 +141,9 @@ void nova_interrupt_dispatch(struct interrupt_frame *frame) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /* APIC spurious vector: do not send an EOI. */
+    if (frame->vector == 255u) return;
+
     if (frame->vector < 32u || frame->vector >= 48u) {
         fatal_exception(frame);
     }

@@ -6,17 +6,19 @@
 - Kernel GDT, 64-bit TSS, IDT and IST stacks for double faults, NMIs and page faults.
 - Page-fault CR2/cause diagnostics and QEMU IST3 fault injection.
 - Bitmap ownership tracking for physical frames, restricted to usable Limine memory-map ranges; invalid and double frees are rejected.
-- Four-level virtual mapper with EFER.NXE and CR0.WP enabled; the new mapping API rejects W+X.
+- Four-level virtual mapper with EFER.NXE and CR0.WP enabled; new mappings reject W+X.
+- Active IA32_PAT inspection and explicit UC/WT entry selection for new mappings; MMIO setup is rejected when no UC entry is available.
 - Bounded kernel heap with alignment, coalescing, growth and invalid/double-free rejection.
-- ACPI RSDP/SDT checksum and bounds validation through temporary read-only, NX mappings.
+- ACPI table reads through temporary read-only, NX mappings with checksum/bounds validation.
 - Read-only PCI configuration-space discovery; the scanner does not configure BARs or enable bus mastering.
+- Local xAPIC software enablement with verified UC memory mapping and a dedicated spurious vector handler. IOAPIC routing is not enabled.
 
-These are foundations, not a hardened security model. NX and CR0.WP are enabled through the current mapper, but all bootloader-provided mappings have not been audited for W^X. SMEP/SMAP are detected but remain disabled. There is no ring-3 boundary, process isolation, APIC/SMP synchronization, DMA isolation policy, active firewall or independent security review.
+These are foundations, not a hardened security model. All bootloader-provided mappings have not been audited for W^X. SMEP/SMAP are detected but remain disabled. There is no ring-3 boundary, process isolation, APIC/SMP synchronization, DMA isolation policy, active firewall or independent security review.
 
 ## Required before describing NOVA as hardened
 
 1. Dedicated double-fault and broader exception/fault-injection tests.
-2. APIC/IOAPIC, SMP-safe interrupt routing, PMM/heap/page-table locks and per-CPU stacks.
+2. IOAPIC routing, APIC timers, SMP-safe interrupt routing, PMM/heap/page-table locks and per-CPU stacks.
 3. Complete page-table lifecycle, address-space management, W^X audit of all mappings, guard pages and kernel heap hardening.
 4. DMA/IOMMU isolation before enabling bus mastering or DMA-capable drivers.
 5. Validate copy-on-user and system-call pointer checking before enabling user applications.
@@ -31,4 +33,4 @@ Do not store secrets or use this kernel for sensitive workloads.
 
 ## Terminal tools
 
-Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm`, `vmm`, `heap`, `acpi` (validated firmware table report) and `pci` (read-only configuration-space enumeration). `netcheck` and `firewall` remain readiness reports only.
+Current: `sec audit`, `sec tools`, `sha256 TEXT`, `pmm`, `vmm`, `heap`, `acpi` (validated firmware table report), `pci` (read-only configuration-space enumeration) and `lapic` (local APIC status only). `netcheck` and `firewall` remain readiness reports only.
