@@ -288,7 +288,9 @@ static void print_lapic_summary(void) {
     struct nova_lapic_summary summary;
     nova_lapic_get_summary(&summary);
     if (!summary.enabled) {
-        console_write("Local APIC: not enabled (xAPIC MMIO unavailable or unsupported).\n");
+        console_write("Local APIC: not enabled; failure stage ");
+        print_unsigned(summary.status);
+        console_write(".\n");
         return;
     }
     console_write("Local APIC: xAPIC MMIO enabled; APIC ID ");
@@ -605,9 +607,15 @@ void kernel_main(void) {
             lapic_ready = nova_lapic_init(cpu_info.has_apic,
                                           acpi_lapic.local_apic_physical_address);
     }
-    console_write(lapic_ready ?
-        "Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\\n" :
-        "Local APIC: not enabled (xAPIC MMIO unavailable or unsupported).\\n");
+    if (lapic_ready) {
+        console_write("Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\\n");
+    } else {
+        struct nova_lapic_summary lapic_report;
+        nova_lapic_get_summary(&lapic_report);
+        console_write("Local APIC: safely skipped; failure stage ");
+        print_unsigned(lapic_report.status);
+        console_write(".\\n");
+    }
 
     const int pci_device_count = nova_pci_scan();
     int acpi_madt_ready = 0;
