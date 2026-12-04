@@ -845,10 +845,26 @@ int nova_vmm_address_space_activate(
         root_physical != kernel_root_physical)
         return 0;
 
+    const struct vmm_address_space_record *record =
+        address_space_record(space);
     volatile uint64_t *new_root = table_from_physical(space->root_physical);
-    if (new_root == NULL ||
-        new_root[NOVA_VMM_USER_PML4_INDEX] != 0u)
+    if (record == NULL || new_root == NULL)
         return 0;
+
+    const uint64_t user_entry = new_root[NOVA_VMM_USER_PML4_INDEX];
+    if (user_entry == 0u) {
+        if (record->user_page_count != 0u ||
+            record->user_table_count != 0u)
+            return 0;
+    } else if ((user_entry & (X86_PAGE_PRESENT | X86_PAGE_USER |
+                             X86_PAGE_WRITE)) !=
+                    (X86_PAGE_PRESENT | X86_PAGE_USER | X86_PAGE_WRITE) ||
+               (user_entry & X86_PAGE_LARGE) != 0u ||
+               address_space_user_table_index(
+                   record, user_entry & physical_address_mask) ==
+                   NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES) {
+        return 0;
+    }
 
     const uint64_t saved_flags = irq_save();
     root_table = new_root;
@@ -882,8 +898,10 @@ int nova_vmm_address_space_destroy(struct nova_vmm_address_space *space) {
         return 0;
 
     const uint64_t saved_flags = irq_save();
+    struct vmm_address_space_record *record = address_space_record(space);
     volatile uint64_t *space_root = table_from_physical(space->root_physical);
-    if (space_root == NULL ||
+    if (record == NULL || record->user_page_count != 0u ||
+        record->user_table_count != 0u || space_root == NULL ||
         space_root[NOVA_VMM_USER_PML4_INDEX] != 0u ||
         root_table == NULL) {
         irq_restore(saved_flags);
