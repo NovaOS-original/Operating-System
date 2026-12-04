@@ -22,7 +22,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Per-page 4 KiB protection-update API for existing mappings; QEMU verifies read-only downgrade, writable restoration and W+X rejection.
 - [x] Bounded software guard-page reservation registry blocks ordinary VMM mapping while a virtual page is reserved; QEMU verifies the expected supervisor #PF/CR2/IST3 result.
 - [x] Reserve low/high unmapped guard pages around the 16 MiB kernel heap; QEMU verifies map rejection at both boundaries and supervisor write faults at both exact boundary CR2 addresses through IST3.
-- [ ] Integrate guard pages into boot/kernel/thread stacks; test guard-registry exhaustion, then add SMP locking, corruption hardening and process arenas.
+- [x] Host-side and QEMU tests cover guard registry invalid-address rejection, duplicate rejection while space remains, full 256-slot exhaustion, release and slot reuse.
+- [ ] Integrate guard pages into boot/kernel/thread stacks, then add SMP locking, corruption hardening and process arenas.
 - [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
 - [x] Deliberate double-fault injection: provoke #PF with a non-present #PF IDT gate and verify #DF on IST1 in QEMU.
 - [ ] Broader interrupt/fault-injection tests, including NMI, invalid-opcode, stack, page-table and memory-exhaustion cases.
