@@ -9,7 +9,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Kernel GDT/TSS and 256-entry IDT with IST1/IST2/IST3 for double fault, NMI and page fault.
 - [x] Local xAPIC software enablement with MADT/MSR base validation and a UC PAT-backed MMIO mapping; vector 255 is handled as spurious.
 - [x] IOAPIC controllers discovered through UC MMIO; IDs, versions and GSI ranges validated; all available redirection entries verified masked.
-- [ ] IOAPIC device routes, interrupt-source overrides, SMP/IPI and per-CPU interrupt stacks.
+- [x] First PS/2 keyboard IOAPIC route resolves IRQ1 through the MADT override (or default GSI) and targets the current local APIC.
+- [ ] Additional device routes, exhaustive ISA override cases, SMP/IPI and per-CPU interrupt stacks.
 
 ## Memory and reliability
 - [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
