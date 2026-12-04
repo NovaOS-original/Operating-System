@@ -16,6 +16,8 @@
 #define NOVA_VMM_USER_PML4_INDEX 224u
 
 #define NOVA_VMM_ADDRESS_SPACE_CAPACITY 8u
+#define NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES 64u
+#define NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES (NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES * 3u)
 
 struct nova_vmm_address_space {
     uint64_t root_physical;
@@ -57,6 +59,17 @@ int nova_vmm_address_space_create(struct nova_vmm_address_space *space);
 int nova_vmm_address_space_translate(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t *physical_address, uint64_t *effective_flags);
+/* Allocate a zero-filled, PMM-owned user page inside the reserved aperture. */
+int nova_vmm_address_space_allocate_user_page(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t flags);
+/* Remove a user page, release its frame, and reclaim empty user page tables. */
+int nova_vmm_address_space_unmap_user_page(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address);
+/* Change USER page permissions while retaining W^X enforcement. */
+int nova_vmm_address_space_protect_user_page(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t flags);
 /* Switch to a clone or restore the original kernel root. Single-CPU only. */
 int nova_vmm_address_space_activate(
     const struct nova_vmm_address_space *space);
