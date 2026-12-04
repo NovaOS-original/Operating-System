@@ -1527,9 +1527,6 @@ void kernel_main(void) {
     console_write("NOVA TEST ERROR: active IST3 guard access unexpectedly succeeded.\n");
     stop_machine();
 #endif
-    console_write("NOVA TEST ERROR: kernel stack guard access unexpectedly succeeded.\n");
-    stop_machine();
-#endif
 #if defined(NOVA_TEST_HEAP_GUARD_FAULT)
     if (!heap_probe_ok || !heap_guard_probe_ok) {
         console_write("NOVA TEST ERROR: kernel heap guard-fault precondition failed.\n");
