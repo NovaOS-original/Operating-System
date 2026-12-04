@@ -45,3 +45,23 @@ int nova_vmm_validate_virtual_page(uint64_t address) {
            (address & UINT64_C(0xfff)) == 0u &&
            nova_vmm_is_canonical(address);
 }
+
+
+int nova_vmm_is_user_aperture_address(uint64_t virtual_address) {
+    return virtual_address >= NOVA_VMM_USER_BASE &&
+           virtual_address < NOVA_VMM_USER_LIMIT;
+}
+
+int nova_vmm_validate_user_mapping(uint64_t virtual_address, uint64_t flags) {
+    return nova_vmm_validate_virtual_page(virtual_address) &&
+           nova_vmm_is_user_aperture_address(virtual_address) &&
+           (flags & NOVA_VMM_USER) != 0u &&
+           nova_vmm_validate_flags(flags);
+}
+
+int nova_vmm_validate_kernel_mapping(uint64_t virtual_address, uint64_t flags) {
+    return nova_vmm_validate_virtual_page(virtual_address) &&
+           !nova_vmm_is_user_aperture_address(virtual_address) &&
+           (flags & NOVA_VMM_USER) == 0u &&
+           nova_vmm_validate_flags(flags);
+}
