@@ -25,7 +25,15 @@
 static uint64_t hhdm_offset;
 static uint64_t physical_address_mask;
 static uint64_t root_physical;
+static uint64_t kernel_root_physical;
 static volatile uint64_t *root_table;
+struct vmm_address_space_record {
+    uint64_t root_physical;
+    uint64_t generation;
+    uint8_t ready;
+};
+static struct vmm_address_space_record address_space_records[NOVA_VMM_ADDRESS_SPACE_CAPACITY];
+static uint64_t next_address_space_generation = 1u;
 static uint64_t map_operations;
 static uint64_t unmap_operations;
 static uint64_t protect_operations;
@@ -333,6 +341,10 @@ int nova_vmm_init(uint64_t offset) {
     hhdm_offset = offset;
     root_physical = read_cr3() & physical_address_mask;
     if (root_physical == 0) return 0;
+    kernel_root_physical = root_physical;
+    next_address_space_generation = 1u;
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
+        address_space_records[i] = (struct vmm_address_space_record){0};
     root_table = table_from_physical(root_physical);
     if (root_table == NULL) return 0;
     owned_table_count = 0;
