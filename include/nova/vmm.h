@@ -11,9 +11,9 @@
 #define NOVA_VMM_WRITE_THROUGH (1u << 4) /* Select a write-through PAT entry. */
 
 /* One 512 GiB PML4 slot reserved exclusively for future per-process mappings. */
-#define NOVA_VMM_USER_BASE UINT64_C(0x0000400000000000)
-#define NOVA_VMM_USER_LIMIT UINT64_C(0x0000408000000000)
-#define NOVA_VMM_USER_PML4_INDEX 128u
+#define NOVA_VMM_USER_BASE UINT64_C(0x0000700000000000)
+#define NOVA_VMM_USER_LIMIT UINT64_C(0x0000708000000000)
+#define NOVA_VMM_USER_PML4_INDEX 224u
 
 struct nova_vmm_stats {
     uint64_t root_physical;
