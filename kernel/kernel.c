@@ -634,6 +634,91 @@ static void accept_input_char(char c) {
     }
 }
 
+static int verify_vmm_guard_registry_capacity(void) {
+    struct nova_vmm_stats before;
+    nova_vmm_get_stats(&before);
+    if (!before.ready || before.guard_pages_reserved != 2u ||
+        before.guard_pages_reserved >= NOVA_VMM_GUARD_PAGE_CAPACITY)
+        return 0;
+
+    uint64_t reservations[NOVA_VMM_GUARD_PAGE_CAPACITY];
+    size_t reserved_count = 0;
+    int checks_ok = 1;
+    const uint64_t first_address = 0x0000600000000000ull;
+    const size_t pages_to_fill =
+        (size_t)(NOVA_VMM_GUARD_PAGE_CAPACITY - before.guard_pages_reserved);
+
+    /* Fill every remaining slot with unique, canonical and unmapped pages. */
+    for (size_t i = 0; i < pages_to_fill; ++i) {
+        const uint64_t address =
+            first_address + (uint64_t)i * (uint64_t)NOVA_PAGE_SIZE;
+        if (!nova_vmm_guard_reserve(address)) {
+            checks_ok = 0;
+            break;
+        }
+        reservations[reserved_count++] = address;
+
+        if (i == 0u) {
+            /* Check duplicate rejection before the registry is full. */
+            const int duplicate_accepted = nova_vmm_guard_reserve(address);
+            struct nova_vmm_stats after_duplicate;
+            nova_vmm_get_stats(&after_duplicate);
+            if (duplicate_accepted ||
+                after_duplicate.guard_pages_reserved !=
+                    before.guard_pages_reserved + 1u) {
+                checks_ok = 0;
+                /* Clean up all copies if a regression inserted duplicates. */
+                while (nova_vmm_guard_release(address)) { }
+                --reserved_count;
+                break;
+            }
+        }
+    }
+
+    if (checks_ok && reserved_count > 0u) {
+        /* The first page after the filled range must fail at full capacity. */
+        const uint64_t overflow_address =
+            first_address + (uint64_t)pages_to_fill * (uint64_t)NOVA_PAGE_SIZE;
+        if (nova_vmm_guard_reserve(overflow_address)) {
+            (void)nova_vmm_guard_release(overflow_address);
+            checks_ok = 0;
+        }
+
+        struct nova_vmm_stats full;
+        nova_vmm_get_stats(&full);
+        if (full.guard_pages_reserved != NOVA_VMM_GUARD_PAGE_CAPACITY)
+            checks_ok = 0;
+    }
+
+    /* Always release every slot we successfully acquired, even after failure. */
+    while (reserved_count > 0u) {
+        --reserved_count;
+        if (!nova_vmm_guard_release(reservations[reserved_count]))
+            checks_ok = 0;
+    }
+
+    struct nova_vmm_stats restored;
+    nova_vmm_get_stats(&restored);
+    if (restored.guard_pages_reserved != before.guard_pages_reserved)
+        checks_ok = 0;
+
+    /* A released slot must be reusable, and releasing it restores the baseline. */
+    if (checks_ok) {
+        if (!nova_vmm_guard_reserve(first_address)) {
+            checks_ok = 0;
+        } else if (!nova_vmm_guard_release(first_address)) {
+            checks_ok = 0;
+        }
+    }
+
+    struct nova_vmm_stats final_stats;
+    nova_vmm_get_stats(&final_stats);
+    if (final_stats.guard_pages_reserved != before.guard_pages_reserved)
+        checks_ok = 0;
+
+    return checks_ok;
+}
+
 void kernel_main(void) {
     nova_serial_init();
     nova_cpu_detect(&cpu_info);
@@ -1129,7 +1214,9 @@ void kernel_main(void) {
 
     int heap_probe_ok = 0;
     int heap_guard_probe_ok = 0;
+    int guard_registry_capacity_probe_ok = 0;
     if (vmm_probe_ok && nova_heap_init(hhdm->offset)) {
+        guard_registry_capacity_probe_ok = verify_vmm_guard_registry_capacity();
         struct nova_heap_stats initial_heap_stats;
         nova_heap_get_stats(&initial_heap_stats);
         void *heap_guard_test_page = nova_pmm_alloc_page();
@@ -1236,8 +1323,9 @@ void kernel_main(void) {
                         (((uintptr_t)reuse & 15u) == 0u);
             if (reuse != NULL) checks_ok = checks_ok && nova_heap_free(reuse);
         }
-        heap_probe_ok = checks_ok && heap_guard_probe_ok;
+        heap_probe_ok = checks_ok && heap_guard_probe_ok && guard_registry_capacity_probe_ok;
     }
+    console_write(guard_registry_capacity_probe_ok ? "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified.\n" : "Virtual-memory manager: guard registry capacity verification failed or unavailable.\n");
     console_write(heap_guard_probe_ok ? "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked.\n" : "Kernel heap: boundary guard-page verification failed or unavailable.\n");
     console_write(heap_probe_ok ? "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified.\n" : "Kernel heap: unavailable or failed verification.\n");
 #if defined(NOVA_TEST_HEAP_GUARD_FAULT)

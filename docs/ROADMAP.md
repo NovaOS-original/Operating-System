@@ -38,7 +38,8 @@
 - [x] Per-page 4 KiB mapping protection updates for write/user/execute/PAT flags; reject W+X and verify downgrade/restore in QEMU
 - [x] Bounded 256-slot unmapped guard-page reservations that reject VMM mappings until explicitly released; QEMU verifies a write causes #PF at the reserved CR2 address
 - [x] Reserve unmapped low/high boundary guard pages around the bounded 16 MiB kernel heap; QEMU verifies both mappings are blocked and supervisor writes fault on IST3 at both boundaries
-- [ ] Integrate guard pages into boot/kernel/thread stacks, test guard-registry exhaustion and complete the existing page-table audit
+- [x] Host-side and QEMU tests cover guard registry invalid addresses, duplicate rejection, 256-slot exhaustion, release and slot reuse
+- [ ] Integrate guard pages into boot/kernel/thread stacks and complete the existing page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
 - [ ] Fault-safe copy between kernel and future user address spaces
 

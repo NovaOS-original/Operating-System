@@ -60,3 +60,12 @@ Normal QEMU boot verifies both addresses are reported by the heap stats, both di
 A separate `NOVA_TEST_HEAP_GUARD_FAULT` ISO writes to the upper guard address, and a separate `NOVA_TEST_HEAP_GUARD_LOW_FAULT` ISO writes to the lower guard address after the heap allocator tests. CI requires supervisor write, not-present page faults on the dedicated IST3 path, with CR2 exactly equal to `0x0000500001000000` and `0x00004ffffffff000`, respectively. This proves both heap boundaries are actually unmapped in the hardware page tables.
 
 The lower and upper heap guards are both exercised by separate QEMU images. CI requires the supervisor write fault to report the exact CR2 address at each boundary and use the dedicated IST3 handler. The fixed 64 KiB boot stack and future thread stacks do not yet use guard pages.
+
+
+## M3 — Guard registry hardening
+
+The 256-slot unmapped guard registry now uses a standalone pure policy module shared by kernel code and host tests. The policy validates aligned canonical virtual pages, rejects duplicate reservations, fails closed when capacity is exhausted, releases only registered entries, and allows a released slot to be reused. Registry counts are derived from the actual slot table rather than a separately maintained counter.
+
+Host tests cover null pointers, zero capacity, page zero, unaligned and non-canonical addresses, duplicate requests while spare capacity remains, filling every slot, rejecting the next request, rejecting release of missing/invalid entries, release and reuse, and a valid high-canonical address.
+
+The QEMU normal boot probe starts with the two permanent heap boundary guards, fills all remaining slots to exactly 256, verifies that a duplicate request and the next overflow address are rejected, releases every temporary reservation, and verifies the registry returns to its original count. The boot smoke test requires the guard-registry verification marker. This is still a single-CPU registry protected by local interrupt disable; SMP synchronization is not implemented.
