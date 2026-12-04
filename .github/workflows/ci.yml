@@ -38,7 +38,7 @@ jobs:
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
-             grep -q "Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes" build/qemu-serial.log && \
+             grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
              grep -q "IOAPIC: all redirection entries initialized masked before device routing" build/qemu-serial.log && \
              grep -q "PS/2 keyboard: IRQ1 routed through IOAPIC GSI" build/qemu-serial.log && \
              grep -q "Local APIC timer: 100 Hz periodic; two ticks verified" build/qemu-serial.log && \
