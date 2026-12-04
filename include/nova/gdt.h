@@ -10,6 +10,9 @@ uint8_t nova_gdt_ist_for_vector(uint8_t vector);
 int nova_gdt_validate_ist_stack_tops(uint64_t ist1_top, uint64_t ist2_top,
                                      uint64_t ist3_top);
 int nova_gdt_validate_rsp0_stack_top(uint64_t rsp0_top);
+int nova_gdt_validate_runtime_stack_tops(uint64_t rsp0_top,
+                                        uint64_t ist1_top, uint64_t ist2_top,
+                                        uint64_t ist3_top);
 
 /* Installs the kernel GDT/TSS and hands over to the matching IDT. */
 int nova_gdt_init(uint64_t idt_base, uint16_t idt_limit);
