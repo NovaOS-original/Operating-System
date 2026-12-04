@@ -8,6 +8,7 @@
 #include "nova/pmm.h"
 #include "nova/vmm.h"
 #include "nova/heap.h"
+#include "nova/kstack.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
 #include "nova/acpi.h"
@@ -719,6 +720,127 @@ static int verify_vmm_guard_registry_capacity(void) {
     return checks_ok;
 }
 
+static int verify_kernel_stack_allocator(uint64_t hhdm_offset) {
+    struct nova_vmm_stats before;
+    nova_vmm_get_stats(&before);
+    if (!before.ready || before.guard_pages_reserved != 2u ||
+        !nova_kstack_init(hhdm_offset))
+        return 0;
+
+    struct nova_kernel_stack stack = {0};
+    if (!nova_kstack_alloc(4u, &stack)) return 0;
+
+    const uint64_t saved_bottom = stack.bottom;
+    const uint64_t saved_top = stack.top;
+    const uint64_t saved_low_guard = stack.low_guard;
+    const uint64_t saved_high_guard = stack.high_guard;
+    const uint64_t saved_generation = stack.generation;
+    const uint32_t saved_slot = stack.slot;
+    int checks_ok = stack.ready &&
+        stack.page_count == 4u &&
+        (stack.bottom & 15u) == 0u &&
+        (stack.top & 15u) == 0u &&
+        stack.top - stack.bottom == 4u * (uint64_t)NOVA_PAGE_SIZE &&
+        stack.low_guard + NOVA_PAGE_SIZE == stack.bottom &&
+        stack.high_guard == stack.top;
+
+    uint64_t unexpected_physical = 0;
+    checks_ok = checks_ok &&
+        !nova_vmm_translate(stack.low_guard, &unexpected_physical, NULL) &&
+        !nova_vmm_translate(stack.high_guard, &unexpected_physical, NULL);
+
+    for (uint32_t i = 0; i < stack.page_count; ++i) {
+        const uint64_t address =
+            stack.bottom + (uint64_t)i * NOVA_PAGE_SIZE;
+        uint64_t physical = 0;
+        uint64_t flags = 0;
+        if (!nova_vmm_translate(address, &physical, &flags) ||
+            (flags & NOVA_VMM_WRITE) == 0u ||
+            (flags & (NOVA_VMM_USER | NOVA_VMM_EXECUTE)) != 0u) {
+            checks_ok = 0;
+            continue;
+        }
+
+        volatile uint64_t *first = (volatile uint64_t *)(uintptr_t)address;
+        volatile uint64_t *last = (volatile uint64_t *)(uintptr_t)
+            (address + NOVA_PAGE_SIZE - sizeof(uint64_t));
+        const uint64_t pattern = 0x4e4f564153544b00ull | i;
+        if (*first != 0u || *last != 0u) checks_ok = 0;
+        *first = pattern;
+        *last = ~pattern;
+        if (*first != pattern || *last != ~pattern) checks_ok = 0;
+    }
+
+    void *guard_probe_page = nova_pmm_alloc_page();
+    int guard_probe_frame_released = 0;
+    int low_guard_map_succeeded = 0;
+    int high_guard_map_succeeded = 0;
+    int guard_probe_page_still_mapped = 0;
+    if (guard_probe_page != NULL) {
+        const uint64_t probe_address =
+            (uint64_t)(uintptr_t)guard_probe_page;
+        if (probe_address >= hhdm_offset) {
+            const uint64_t probe_physical = probe_address - hhdm_offset;
+            low_guard_map_succeeded =
+                nova_vmm_map(saved_low_guard, probe_physical, NOVA_VMM_WRITE);
+            high_guard_map_succeeded =
+                nova_vmm_map(saved_high_guard, probe_physical, NOVA_VMM_WRITE);
+            if (low_guard_map_succeeded) {
+                uint64_t removed = 0;
+                if (!nova_vmm_unmap(saved_low_guard, &removed) ||
+                    removed != probe_physical)
+                    guard_probe_page_still_mapped = 1;
+            }
+            if (high_guard_map_succeeded) {
+                uint64_t removed = 0;
+                if (!nova_vmm_unmap(saved_high_guard, &removed) ||
+                    removed != probe_physical)
+                    guard_probe_page_still_mapped = 1;
+            }
+            if (!guard_probe_page_still_mapped)
+                guard_probe_frame_released =
+                    nova_pmm_free_page(guard_probe_page);
+        }
+        if (probe_address < hhdm_offset || guard_probe_page_still_mapped)
+            checks_ok = 0;
+    } else {
+        checks_ok = 0;
+    }
+    checks_ok = checks_ok && !low_guard_map_succeeded &&
+                !high_guard_map_succeeded && guard_probe_frame_released;
+
+    const int released = nova_kstack_free(&stack);
+    checks_ok = checks_ok && released && !stack.ready;
+    if (released) {
+        for (uint32_t i = 0; i < 4u; ++i) {
+            const uint64_t address =
+                saved_bottom + (uint64_t)i * NOVA_PAGE_SIZE;
+            if (nova_vmm_translate(address, &unexpected_physical, NULL))
+                checks_ok = 0;
+        }
+        if (nova_vmm_translate(saved_low_guard, &unexpected_physical, NULL) ||
+            nova_vmm_translate(saved_high_guard, &unexpected_physical, NULL))
+            checks_ok = 0;
+    }
+    if (nova_kstack_free(&stack)) checks_ok = 0; /* A cleared handle is stale. */
+
+    struct nova_kernel_stack reused = {0};
+    if (released && nova_kstack_alloc(4u, &reused)) {
+        checks_ok = checks_ok && reused.slot == saved_slot &&
+                    reused.generation != saved_generation;
+        checks_ok = nova_kstack_free(&reused) && checks_ok;
+    } else {
+        checks_ok = 0;
+    }
+
+    struct nova_vmm_stats after;
+    nova_vmm_get_stats(&after);
+    if (after.guard_pages_reserved != before.guard_pages_reserved)
+        checks_ok = 0;
+    (void)saved_top;
+    return checks_ok;
+}
+
 void kernel_main(void) {
     nova_serial_init();
     nova_cpu_detect(&cpu_info);
@@ -1214,6 +1336,7 @@ void kernel_main(void) {
 
     int heap_probe_ok = 0;
     int heap_guard_probe_ok = 0;
+    int kstack_probe_ok = 0;
     int guard_registry_capacity_probe_ok = 0;
     if (vmm_probe_ok && nova_heap_init(hhdm->offset)) {
         guard_registry_capacity_probe_ok = verify_vmm_guard_registry_capacity();
@@ -1324,6 +1447,8 @@ void kernel_main(void) {
             if (reuse != NULL) checks_ok = checks_ok && nova_heap_free(reuse);
         }
         heap_probe_ok = checks_ok && heap_guard_probe_ok && guard_registry_capacity_probe_ok;
+        if (heap_probe_ok)
+            kstack_probe_ok = verify_kernel_stack_allocator(hhdm->offset);
     }
     console_write(guard_registry_capacity_probe_ok ? "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified.\n" : "Virtual-memory manager: guard registry capacity verification failed or unavailable.\n");
     console_write(heap_guard_probe_ok ? "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked.\n" : "Kernel heap: boundary guard-page verification failed or unavailable.\n");
