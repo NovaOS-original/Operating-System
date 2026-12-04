@@ -47,3 +47,14 @@ int nova_gdt_validate_rsp0_stack_top(uint64_t rsp0_top) {
            (rsp0_top & 15u) == 0u &&
            canonical_48(rsp0_top);
 }
+
+
+int nova_gdt_validate_runtime_stack_tops(uint64_t rsp0_top,
+                                         uint64_t ist1_top, uint64_t ist2_top,
+                                         uint64_t ist3_top) {
+    if (!nova_gdt_validate_rsp0_stack_top(rsp0_top) ||
+        !nova_gdt_validate_ist_stack_tops(ist1_top, ist2_top, ist3_top))
+        return 0;
+    return rsp0_top != ist1_top && rsp0_top != ist2_top &&
+           rsp0_top != ist3_top;
+}
