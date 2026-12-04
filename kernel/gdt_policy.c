@@ -20,3 +20,23 @@ uint8_t nova_gdt_ist_for_vector(uint8_t vector) {
     if (vector == 14u) return 3u; /* Page fault. */
     return 0u;
 }
+
+
+static int canonical_48(uint64_t address) {
+    const uint64_t upper = address >> 48;
+    const uint64_t sign = (address >> 47) & 1u;
+    return sign ? upper == 0xffffu : upper == 0u;
+}
+
+int nova_gdt_validate_ist_stack_tops(uint64_t ist1_top, uint64_t ist2_top,
+                                     uint64_t ist3_top) {
+    if (ist1_top == 0u || ist2_top == 0u || ist3_top == 0u ||
+        (ist1_top & 15u) != 0u || (ist2_top & 15u) != 0u ||
+        (ist3_top & 15u) != 0u ||
+        ist1_top == ist2_top || ist1_top == ist3_top ||
+        ist2_top == ist3_top ||
+        !canonical_48(ist1_top) || !canonical_48(ist2_top) ||
+        !canonical_48(ist3_top))
+        return 0;
+    return 1;
+}

@@ -99,3 +99,63 @@ int nova_gdt_init(uint64_t idt_base, uint16_t idt_limit) {
     gdt_initialized = 1;
     return 1;
 }
+
+
+static uint64_t irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void irq_restore(uint64_t flags) {
+    if ((flags & (1ull << 9)) != 0u)
+        __asm__ volatile ("sti" : : : "memory");
+}
+
+static uint8_t cmos_read_index(void) {
+    uint8_t value;
+    __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"((uint16_t)0x70u));
+    return value;
+}
+
+static void cmos_write_index(uint8_t value) {
+    __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"((uint16_t)0x70u));
+}
+
+int nova_gdt_update_ist_stacks(uint64_t ist1_top, uint64_t ist2_top,
+                               uint64_t ist3_top) {
+    if (!gdt_initialized ||
+        !nova_gdt_validate_ist_stack_tops(ist1_top, ist2_top, ist3_top))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    const uint8_t saved_cmos_index = cmos_read_index();
+    cmos_write_index((uint8_t)(saved_cmos_index | 0x80u));
+
+    /*
+     * Keep early .bss IST stacks active until all dynamic stacks exist.
+     * Masking NMI prevents delivery from observing a partially updated TSS.
+     */
+    tss.ist1 = ist1_top;
+    tss.ist2 = ist2_top;
+    tss.ist3 = ist3_top;
+    __asm__ volatile ("mfence" : : : "memory");
+
+    cmos_write_index(saved_cmos_index);
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_gdt_get_ist_stacks(uint64_t *ist1_top, uint64_t *ist2_top,
+                            uint64_t *ist3_top) {
+    if (!gdt_initialized || ist1_top == NULL ||
+        ist2_top == NULL || ist3_top == NULL)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    *ist1_top = tss.ist1;
+    *ist2_top = tss.ist2;
+    *ist3_top = tss.ist3;
+    irq_restore(saved_flags);
+    return 1;
+}
