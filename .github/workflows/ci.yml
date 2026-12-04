@@ -40,6 +40,7 @@ jobs:
              grep -q "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released" build/qemu-serial.log && \
 
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
+             grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
              grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
@@ -123,6 +124,56 @@ jobs:
             exit 1
           fi
 
+      - name: Build heap-boundary guard fault injection ISO
+        run: make heapguardfault-test-iso
+
+      - name: Verify heap upper-boundary guard diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-heapguardfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-heapguardfault/qemu-heapguardfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "NOVA HEAP GUARD TEST: provoking supervisor write at the upper heap boundary guard." build-heapguardfault/qemu-heapguardfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-heapguardfault/qemu-heapguardfault.log && \
+             grep -Fq "Page-fault address (CR2): 0x0000500001000000" build-heapguardfault/qemu-heapguardfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-heapguardfault/qemu-heapguardfault.log; then
+            echo "NOVA OS heap upper-boundary guard fault test passed."
+          else
+            echo "Heap guard fault test failed (QEMU exit: $qemu_status)."
+            cat build-heapguardfault/qemu-heapguardfault.log
+            exit 1
+          fi
+
+      - name: Build lower heap-boundary guard fault injection ISO
+        run: make heapguardlowfault-test-iso
+
+      - name: Verify heap lower-boundary guard diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-heapguardlowfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-heapguardlowfault/qemu-heapguardlowfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "NOVA HEAP GUARD TEST: provoking supervisor write at the lower heap boundary guard." build-heapguardlowfault/qemu-heapguardlowfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-heapguardlowfault/qemu-heapguardlowfault.log && \
+             grep -Fq "Page-fault address (CR2): 0x00004ffffffff000" build-heapguardlowfault/qemu-heapguardlowfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-heapguardlowfault/qemu-heapguardlowfault.log; then
+            echo "NOVA OS heap lower-boundary guard fault test passed."
+          else
+            echo "Lower heap guard fault test failed (QEMU exit: $qemu_status)."
+            cat build-heapguardlowfault/qemu-heapguardlowfault.log
+            exit 1
+          fi
+
       - name: Build double-fault injection ISO
         run: make doublefault-test-iso
 
@@ -161,6 +212,12 @@ jobs:
             build-guardfault/kernel.elf
             build-guardfault/novaos.iso
             build-guardfault/qemu-guardfault.log
+            build-heapguardfault/kernel.elf
+            build-heapguardfault/novaos.iso
+            build-heapguardfault/qemu-heapguardfault.log
+            build-heapguardlowfault/kernel.elf
+            build-heapguardlowfault/novaos.iso
+            build-heapguardlowfault/qemu-heapguardlowfault.log
             build-doublefault/kernel.elf
             build-doublefault/novaos.iso
             build-doublefault/qemu-doublefault.log

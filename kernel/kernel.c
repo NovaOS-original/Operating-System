@@ -1128,7 +1128,75 @@ void kernel_main(void) {
         console_write("PCI: no configuration-space devices found.\n");
 
     int heap_probe_ok = 0;
+    int heap_guard_probe_ok = 0;
     if (vmm_probe_ok && nova_heap_init(hhdm->offset)) {
+        struct nova_heap_stats initial_heap_stats;
+        nova_heap_get_stats(&initial_heap_stats);
+        void *heap_guard_test_page = nova_pmm_alloc_page();
+        int low_guard_map_succeeded = 0;
+        int high_guard_map_succeeded = 0;
+        int low_guard_unmapped = 0;
+        int high_guard_unmapped = 0;
+        int heap_guard_frame_released = 0;
+
+        if (heap_guard_test_page != NULL) {
+            const uint64_t heap_guard_test_physical =
+                (uint64_t)(uintptr_t)heap_guard_test_page - hhdm->offset;
+            low_guard_map_succeeded =
+                nova_vmm_map(NOVA_HEAP_GUARD_LOW_ADDRESS,
+                             heap_guard_test_physical, NOVA_VMM_WRITE);
+            high_guard_map_succeeded =
+                nova_vmm_map(NOVA_HEAP_GUARD_HIGH_ADDRESS,
+                             heap_guard_test_physical, NOVA_VMM_WRITE);
+
+            low_guard_unmapped = !low_guard_map_succeeded;
+            if (low_guard_map_succeeded) {
+                uint64_t removed = 0;
+                low_guard_unmapped =
+                    nova_vmm_unmap(NOVA_HEAP_GUARD_LOW_ADDRESS, &removed) &&
+                    removed == heap_guard_test_physical;
+            }
+
+            high_guard_unmapped = !high_guard_map_succeeded;
+            if (high_guard_map_succeeded) {
+                uint64_t removed = 0;
+                high_guard_unmapped =
+                    nova_vmm_unmap(NOVA_HEAP_GUARD_HIGH_ADDRESS, &removed) &&
+                    removed == heap_guard_test_physical;
+            }
+
+            uint64_t guard_translation = 0;
+            const int both_guards_still_unmapped =
+                !nova_vmm_translate(NOVA_HEAP_GUARD_LOW_ADDRESS,
+                                    &guard_translation, NULL) &&
+                !nova_vmm_translate(NOVA_HEAP_GUARD_HIGH_ADDRESS,
+                                    &guard_translation, NULL);
+            const int duplicate_low_guard_rejected =
+                !nova_vmm_guard_reserve(NOVA_HEAP_GUARD_LOW_ADDRESS);
+            const int duplicate_high_guard_rejected =
+                !nova_vmm_guard_reserve(NOVA_HEAP_GUARD_HIGH_ADDRESS);
+
+            if (low_guard_unmapped && high_guard_unmapped)
+                heap_guard_frame_released =
+                    nova_pmm_free_page(heap_guard_test_page);
+
+            struct nova_vmm_stats heap_guard_vmm_stats;
+            nova_vmm_get_stats(&heap_guard_vmm_stats);
+            heap_guard_probe_ok =
+                initial_heap_stats.guard_pages_ready &&
+                initial_heap_stats.low_guard_address ==
+                    NOVA_HEAP_GUARD_LOW_ADDRESS &&
+                initial_heap_stats.high_guard_address ==
+                    NOVA_HEAP_GUARD_HIGH_ADDRESS &&
+                !low_guard_map_succeeded && !high_guard_map_succeeded &&
+                low_guard_unmapped && high_guard_unmapped &&
+                both_guards_still_unmapped &&
+                duplicate_low_guard_rejected &&
+                duplicate_high_guard_rejected &&
+                heap_guard_frame_released &&
+                heap_guard_vmm_stats.guard_pages_reserved == 2u;
+        }
+
         uint8_t *first = (uint8_t *)nova_heap_alloc(128u);
         uint8_t *second = (uint8_t *)nova_heap_alloc(256u);
         uint8_t *third = (uint8_t *)nova_heap_alloc(128u);
@@ -1168,9 +1236,32 @@ void kernel_main(void) {
                         (((uintptr_t)reuse & 15u) == 0u);
             if (reuse != NULL) checks_ok = checks_ok && nova_heap_free(reuse);
         }
-        heap_probe_ok = checks_ok;
+        heap_probe_ok = checks_ok && heap_guard_probe_ok;
     }
+    console_write(heap_guard_probe_ok ? "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked.\n" : "Kernel heap: boundary guard-page verification failed or unavailable.\n");
     console_write(heap_probe_ok ? "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified.\n" : "Kernel heap: unavailable or failed verification.\n");
+#if defined(NOVA_TEST_HEAP_GUARD_FAULT)
+    if (!heap_probe_ok || !heap_guard_probe_ok) {
+        console_write("NOVA TEST ERROR: kernel heap guard-fault precondition failed.\n");
+        stop_machine();
+    }
+    console_write("NOVA HEAP GUARD TEST: provoking supervisor write at the upper heap boundary guard.\n");
+    *(volatile uint64_t *)(uintptr_t)NOVA_HEAP_GUARD_HIGH_ADDRESS =
+        0x4e4f564148454150ull;
+    console_write("NOVA TEST ERROR: heap boundary guard access unexpectedly succeeded.\n");
+    stop_machine();
+#endif
+#if defined(NOVA_TEST_HEAP_GUARD_LOW_FAULT)
+    if (!heap_probe_ok || !heap_guard_probe_ok) {
+        console_write("NOVA TEST ERROR: lower heap guard-fault precondition failed.\n");
+        stop_machine();
+    }
+    console_write("NOVA HEAP GUARD TEST: provoking supervisor write at the lower heap boundary guard.\n");
+    *(volatile uint64_t *)(uintptr_t)NOVA_HEAP_GUARD_LOW_ADDRESS =
+        0x4e4f564148454150ull;
+    console_write("NOVA TEST ERROR: lower heap boundary guard access unexpectedly succeeded.\n");
+    stop_machine();
+#endif
     console_write(keyboard_irq_ready ? "Input: PS/2 keyboard IOAPIC IRQ1 + COM1 serial.\n" : "Input: PS/2 keyboard polling fallback + COM1 serial.\n");
     console_write("Security note: early kernel only; do not use as a secure production OS.\n");
     console_write("Type HELP to see the available commands.\n\n");

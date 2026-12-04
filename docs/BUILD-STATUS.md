@@ -49,3 +49,14 @@ A bounded 256-entry guard registry can reserve an aligned canonical virtual page
 QEMU normal-boot checks verify a mapped page can be made read-only and writable again, the effective permissions update as expected, and W+X is rejected. They also verify guard reservation blocks mapping, duplicate reservation is rejected, release restores normal mapping, and the reservation counter returns to its original value. A separate guard-fault ISO deliberately writes to the reserved address and requires the page-fault handler to report supervisor write access, a not-present fault, the exact CR2 guard address and the dedicated IST3 diagnostic.
 
 The guard mechanism is not yet wired into kernel-stack, heap or thread-stack allocation. The registry and VMM are still single-CPU/single-address-space and require SMP-safe synchronization and TLB shootdowns before multi-core use.
+
+
+## M3 — Kernel heap boundary guards
+
+The kernel heap now reserves two unmapped virtual pages: one immediately before `NOVA_HEAP_VIRTUAL_BASE` and one immediately after the full 16 MiB heap arena. Heap initialization fails safely if either boundary cannot be reserved. Heap expansion checks the exclusive upper boundary before allocating or mapping pages, and every dynamic heap mapping remains inside the arena. The VMM's guard registry rejects attempts to map either reserved page.
+
+Normal QEMU boot verifies both addresses are reported by the heap stats, both direct map attempts are rejected, neither address translates, duplicate reservations are rejected, and the heap's two guard entries remain reserved while allocator alignment/coalescing/growth/reuse tests pass.
+
+A separate `NOVA_TEST_HEAP_GUARD_FAULT` ISO writes to the upper guard address, and a separate `NOVA_TEST_HEAP_GUARD_LOW_FAULT` ISO writes to the lower guard address after the heap allocator tests. CI requires supervisor write, not-present page faults on the dedicated IST3 path, with CR2 exactly equal to `0x0000500001000000` and `0x00004ffffffff000`, respectively. This proves both heap boundaries are actually unmapped in the hardware page tables.
+
+The lower and upper heap guards are both exercised by separate QEMU images. CI requires the supervisor write fault to report the exact CR2 address at each boundary and use the dedicated IST3 handler. The fixed 64 KiB boot stack and future thread stacks do not yet use guard pages.
