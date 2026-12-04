@@ -28,7 +28,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Convert the fixed Limine entry stack and future user RSP0 to guarded/runtime ownership; scheduler/context switching, per-CPU stacks, SMP locking, corruption hardening and process arenas.
 - [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
 - [x] Deliberate double-fault injection: provoke #PF with a non-present #PF IDT gate and verify #DF on IST1 in QEMU.
-- [ ] Broader interrupt/fault-injection tests, including NMI, invalid-opcode, stack, page-table and memory-exhaustion cases.
+- [x] QMP-injected NMI test verifies the active guarded TSS IST2 stack.
+- [ ] Broader fault-injection tests for invalid-opcode, additional stack corruption, page-table and memory-exhaustion cases.
 
 ## OS services
 - [x] ACPI RSDP/SDT checksum validation and MADT IOAPIC/ISA override topology decoding.
