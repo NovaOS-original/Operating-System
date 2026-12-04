@@ -80,3 +80,12 @@ Allocation reserves both guards before mapping frames. If construction fails, ma
 Host tests verify slot bounds, maximum stack size, canonical page alignment and isolation. The normal QEMU boot allocates a four-page stack, verifies zero-filled memory at both ends of every page, checks supervisor writable/NX translations, checks that guards reject mapping, frees and reuses the slot with a fresh generation, and requires guard counts to return to baseline. Separate fault-injection ISOs write to each guard; CI requires a not-present supervisor write #PF with the exact CR2 address on IST3.
 
 The fixed 64 KiB Limine entry stack and the static TSS IST1/IST2/IST3 exception stacks are not converted in this milestone. No scheduler, thread creation, stack switching, per-CPU stacks or SMP locking is implemented yet.
+
+
+## M3 — Guard-backed runtime exception stacks
+
+After PMM, VMM and the guarded kernel-stack allocator are initialized, NOVA now allocates three independent four-page supervisor/NX stacks and atomically installs their tops into TSS IST1 (double fault), IST2 (NMI) and IST3 (page fault). The original static BSS IST stacks remain available during early boot, before the physical and virtual memory managers exist. The TSS handoff masks ordinary interrupts and the NMI source while updating all three pointers, then restores the prior interrupt/NMI state. A TSS read-back verifies all three pointers before the handoff is considered ready.
+
+The normal QEMU boot requires the explicit dynamic-IST activation marker. The double-fault injection now runs after this handoff and therefore exercises the guard-backed IST1. Lower/upper stack-fault images now write to the active IST3 stack own guard pages; CI verifies the exact CR2 addresses and confirms the page-fault handler itself successfully uses the new IST3 stack.
+
+The fixed 64 KiB Limine entry stack and TSS RSP0 are unchanged. The kernel still has no ring-3 execution, scheduler, context switch, per-CPU stack ownership or SMP-safe memory management. Static early-boot IST buffers remain reserved in BSS as fallback storage; they are not dynamically reclaimed.
