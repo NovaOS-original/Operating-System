@@ -33,7 +33,8 @@
 - [x] PAT discovery and selection of UC/WT memory types for new mappings
 - [x] Reject APIC MMIO when the existing HHDM alias has a conflicting cache type
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
-- [ ] Page-table-page reclamation and virtual address-space lifecycle
+- [x] Reclaim empty VMM-owned intermediate page-table pages after the final mapping is removed; QEMU verifies sibling retention and final reclamation
+- [ ] Independent virtual address-space lifecycle and page-table reclamation across multiple address spaces
 - [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
 - [ ] Fault-safe copy between kernel and future user address spaces
