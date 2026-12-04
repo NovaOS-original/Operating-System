@@ -33,6 +33,10 @@ static uint8_t shift_mask;
 static uint8_t extended_state;
 static uint8_t controller_ready;
 static uint8_t irq_enabled;
+static uint8_t irq_setup_stage;
+static uint8_t irq_config_before;
+static uint8_t irq_config_written;
+static uint8_t irq_config_after;
 
 static inline uint8_t inb(uint16_t port) {
     uint8_t value;
@@ -117,6 +121,10 @@ int nova_keyboard_prepare(void) {
     shift_mask = 0;
     extended_state = 0;
     irq_enabled = 0;
+    irq_setup_stage = 0;
+    irq_config_before = 0;
+    irq_config_written = 0;
+    irq_config_after = 0;
 
     if (!controller_command(PS2_CONTROLLER_DISABLE_FIRST) ||
         !controller_command(PS2_CONTROLLER_DISABLE_SECOND))
@@ -154,21 +162,39 @@ int nova_keyboard_prepare(void) {
 }
 
 int nova_keyboard_enable_irq(void) {
-    if (!controller_ready) return 0;
+    if (!controller_ready) {
+        irq_setup_stage = 1u;
+        return 0;
+    }
     if (irq_enabled) return 1;
 
     uint8_t config = 0;
+    irq_setup_stage = 2u; /* Read controller command byte. */
     if (!controller_read_config(&config)) return 0;
+    irq_config_before = config;
+
+    /* Enable keyboard IRQ1, keep auxiliary IRQ12 disabled, and make sure
+       the first-port clock is enabled. Preserve all unrelated command bits. */
     config = (uint8_t)((config | 0x01u) & (uint8_t)~0x12u);
+    irq_config_written = config;
+    irq_setup_stage = 3u; /* Write controller command byte. */
     if (!controller_write_config(config)) return 0;
 
     uint8_t verified = 0;
-    if (!controller_read_config(&verified) ||
-        (verified & 0x01u) == 0u ||
-        (verified & 0x02u) != 0u ||
-        (verified & 0x10u) != 0u)
-        return 0;
+    irq_setup_stage = 4u; /* Read command byte back. */
+    if (!controller_read_config(&verified)) return 0;
+    irq_config_after = verified;
 
+    /* Only claim IRQ mode if all safety-relevant bits match the requested
+       controller state. The diagnostic snapshot is retained on failure. */
+    if ((verified & 0x01u) == 0u ||
+        (verified & 0x02u) != 0u ||
+        (verified & 0x10u) != 0u) {
+        irq_setup_stage = 5u;
+        return 0;
+    }
+
+    irq_setup_stage = 0u;
     irq_enabled = 1u;
     return 1;
 }
@@ -234,4 +260,8 @@ void nova_keyboard_get_stats(struct nova_keyboard_stats *stats) {
     stats->spurious_irqs = spurious_irqs;
     stats->controller_ready = controller_ready;
     stats->irq_enabled = irq_enabled;
+    stats->irq_setup_stage = irq_setup_stage;
+    stats->irq_config_before = irq_config_before;
+    stats->irq_config_written = irq_config_written;
+    stats->irq_config_after = irq_config_after;
 }
