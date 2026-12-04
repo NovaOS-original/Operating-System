@@ -791,13 +791,19 @@ void kernel_main(void) {
                 (uint8_t)keyboard_lapic.apic_id,
                 keyboard_active_low, keyboard_level_trigger);
             if (keyboard_route_ready) {
-                /* Unmask only after the vector and destination have been verified. */
-                keyboard_route_unmasked = nova_ioapic_set_gsi_mask(keyboard_gsi, 0u);
-                if (keyboard_route_unmasked) {
-                    keyboard_controller_irq_ready = nova_keyboard_enable_irq();
-                    keyboard_irq_ready = keyboard_controller_irq_ready;
-                    if (!keyboard_irq_ready)
+                /* Keep the IOAPIC route masked while the controller command
+                   byte is written and read back. The read-back response uses
+                   the same 8042 output buffer as scan codes and must not be
+                   consumed by the keyboard ISR. */
+                keyboard_controller_irq_ready = nova_keyboard_enable_irq();
+                if (keyboard_controller_irq_ready) {
+                    keyboard_route_unmasked =
+                        nova_ioapic_set_gsi_mask(keyboard_gsi, 0u);
+                    keyboard_irq_ready = keyboard_route_unmasked;
+                    if (!keyboard_route_unmasked) {
                         (void)nova_ioapic_set_gsi_mask(keyboard_gsi, 1u);
+                        (void)nova_keyboard_disable_irq();
+                    }
                 }
             }
         }
@@ -815,14 +821,17 @@ void kernel_main(void) {
         console_write("PS/2 keyboard: local APIC unavailable; polling fallback active.\n");
     } else if (!keyboard_override_ready) {
         console_write("PS/2 keyboard: ACPI ISA IRQ1 override could not be resolved; polling fallback active.\n");
-    } else if (!keyboard_route_ready || !keyboard_route_unmasked) {
+    } else if (!keyboard_route_ready) {
         struct nova_ioapic_summary route_report;
         nova_ioapic_get_summary(&route_report);
         console_write("PS/2 keyboard: IOAPIC route setup failed at stage ");
         print_unsigned(route_report.status);
         console_write("; polling fallback active.\n");
     } else if (!keyboard_controller_irq_ready) {
-        console_write("PS/2 keyboard: 8042 controller refused IRQ1 enable; route remasked; polling fallback active.\n");
+        console_write("PS/2 keyboard: 8042 controller refused IRQ1 enable while IOAPIC route remained masked; polling fallback active.\n");
+        print_keyboard_summary();
+    } else if (!keyboard_route_unmasked) {
+        console_write("PS/2 keyboard: IOAPIC route unmask failed; controller IRQ1 rolled back; polling fallback active.\n");
         print_keyboard_summary();
     }
 
