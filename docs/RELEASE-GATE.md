@@ -16,7 +16,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Physical page allocator with reserved-range safety, ownership bitmap, release and double-free tests.
 - [x] Initial x86_64 single-address-space page mapper with permission checks, NX and W^X rejection.
 - [ ] Complete PAT/memory-type and page-attribute audit of every existing mapping, beyond the checked APIC HHDM aliases.
-- [ ] Complete address-space lifecycle, page-table reclamation and audit of every existing mapping.
+- [x] Reclaim empty intermediate page-table pages allocated and owned by the VMM after the final leaf mapping is unmapped; QEMU verifies sibling mappings keep shared tables alive until the final unmap.
+- [ ] Complete address-space lifecycle, multi-address-space table ownership, SMP-safe table reclamation and full audit of every existing mapping.
 - [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
 - [ ] Heap guard pages, SMP locking, corruption hardening, fuzz/property tests and process arenas.
 - [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
@@ -59,4 +60,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. v1.4 includes a PIT-calibrated local APIC timer, QEMU-verified PS/2 keyboard IRQ1 delivery through the IOAPIC, page-fault IST3 testing, and double-fault IST1 testing. Only the keyboard route is unmasked; all other IOAPIC routes remain masked. SMP/IPI, additional device IRQs, PCIe resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.
+A checkbox is complete only when code exists and tests prove it. The current VMM reclaims only empty intermediate page tables allocated by its own bounded ownership registry; inherited Limine tables are not freed. QEMU verifies a sibling mapping keeps shared page tables allocated until the final unmap, and that owned pages are then reclaimed. This implementation is for the current single address space and is not SMP-safe. v1.4 includes a PIT-calibrated local APIC timer, QEMU-verified PS/2 keyboard IRQ1 delivery through the IOAPIC, page-fault IST3 testing, and double-fault IST1 testing. Only the keyboard route is unmasked; all other IOAPIC routes remain masked. SMP/IPI, additional device IRQs, PCIe resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.

@@ -18,6 +18,7 @@
 #define X86_PAGE_PAT_4K  (1ull << 7)
 #define X86_PAGE_SIZE    4096ull
 #define X86_MAX_PHYS_BITS 52u
+#define NOVA_VMM_MAX_OWNED_TABLES 1024u
 
 static uint64_t hhdm_offset;
 static uint64_t physical_address_mask;
@@ -25,6 +26,9 @@ static uint64_t root_physical;
 static volatile uint64_t *root_table;
 static uint64_t map_operations;
 static uint64_t unmap_operations;
+static uint64_t owned_table_physical[NOVA_VMM_MAX_OWNED_TABLES];
+static size_t owned_table_count;
+static uint64_t reclaimed_page_table_count;
 static uint8_t vmm_ready;
 static uint8_t nx_enabled;
 static uint8_t write_protect_enabled;
@@ -163,6 +167,45 @@ static uint64_t physical_from_hhdm_pointer(const void *pointer) {
     return physical;
 }
 
+static size_t owned_table_index(uint64_t physical) {
+    for (size_t i = 0; i < owned_table_count; ++i) {
+        if (owned_table_physical[i] == physical) return i;
+    }
+    return owned_table_count;
+}
+
+static int register_owned_table(uint64_t physical) {
+    if (physical == UINT64_MAX || owned_table_count >= NOVA_VMM_MAX_OWNED_TABLES ||
+        owned_table_index(physical) != owned_table_count)
+        return 0;
+    owned_table_physical[owned_table_count++] = physical;
+    return 1;
+}
+
+static int free_owned_table(volatile uint64_t *table) {
+    if (table == NULL) return 0;
+    const uint64_t physical = physical_from_hhdm_pointer((const void *)table);
+    if (physical == UINT64_MAX) return 0;
+    const size_t index = owned_table_index(physical);
+    if (index == owned_table_count) return 0;
+
+    /* Only release a frame after its parent entry has been detached. */
+    if (!nova_pmm_free_page((void *)(uintptr_t)table)) return 0;
+    --owned_table_count;
+    owned_table_physical[index] = owned_table_physical[owned_table_count];
+    owned_table_physical[owned_table_count] = 0;
+    ++reclaimed_page_table_count;
+    return 1;
+}
+
+static int page_table_is_empty(volatile uint64_t *table) {
+    if (table == NULL) return 0;
+    for (size_t i = 0; i < 512u; ++i) {
+        if (table[i] != 0u) return 0;
+    }
+    return 1;
+}
+
 static volatile uint64_t *child_table(volatile uint64_t *parent,
                                       uint16_t index, int user_mapping, int create) {
     uint64_t entry = parent[index];
@@ -171,7 +214,10 @@ static volatile uint64_t *child_table(volatile uint64_t *parent,
         void *page = nova_pmm_alloc_page();
         if (page == NULL) return NULL;
         const uint64_t physical = physical_from_hhdm_pointer(page);
-        if (physical == UINT64_MAX) return NULL;
+        if (!register_owned_table(physical)) {
+            (void)nova_pmm_free_page(page);
+            return NULL;
+        }
         entry = physical | X86_PAGE_PRESENT | X86_PAGE_WRITE;
         if (user_mapping) entry |= X86_PAGE_USER;
         parent[index] = entry;
@@ -191,21 +237,74 @@ static volatile uint64_t *child_table(volatile uint64_t *parent,
     return table_from_physical(entry & physical_address_mask);
 }
 
-static int locate_leaf(uint64_t virtual_address, volatile uint64_t **leaf,
-                       int user_mapping, int create) {
-    const uint16_t indexes[4] = {
-        (uint16_t)((virtual_address >> 39) & 0x1ffu),
-        (uint16_t)((virtual_address >> 30) & 0x1ffu),
-        (uint16_t)((virtual_address >> 21) & 0x1ffu),
-        (uint16_t)((virtual_address >> 12) & 0x1ffu)
-    };
-    volatile uint64_t *table = root_table;
-    for (size_t level = 0; level < 3u; ++level) {
-        table = child_table(table, indexes[level], user_mapping, create);
-        if (table == NULL) return 0;
+struct page_table_walk {
+    volatile uint64_t *tables[4];
+    uint16_t indexes[4];
+    volatile uint64_t *leaf;
+    uint8_t depth;
+};
+
+static int locate_page_tables(uint64_t virtual_address,
+                              struct page_table_walk *walk,
+                              int user_mapping, int create) {
+    if (walk == NULL) return 0;
+    for (size_t i = 0; i < 4u; ++i) {
+        walk->tables[i] = NULL;
+        walk->indexes[i] = 0;
     }
-    *leaf = &table[indexes[3]];
+    walk->leaf = NULL;
+    walk->depth = 0;
+    if (root_table == NULL) return 0;
+    walk->indexes[0] = (uint16_t)((virtual_address >> 39) & 0x1ffu);
+    walk->indexes[1] = (uint16_t)((virtual_address >> 30) & 0x1ffu);
+    walk->indexes[2] = (uint16_t)((virtual_address >> 21) & 0x1ffu);
+    walk->indexes[3] = (uint16_t)((virtual_address >> 12) & 0x1ffu);
+    walk->tables[0] = root_table;
+
+    for (size_t level = 0; level < 3u; ++level) {
+        volatile uint64_t *child = child_table(walk->tables[level],
+            walk->indexes[level], user_mapping, create);
+        if (child == NULL) return 0;
+        walk->tables[level + 1u] = child;
+        walk->depth = (uint8_t)(level + 1u);
+    }
+
+    walk->leaf = &walk->tables[3][walk->indexes[3]];
     return 1;
+}
+
+static void reclaim_empty_owned_tables(struct page_table_walk *walk,
+                                       uint64_t virtual_address) {
+    if (walk == NULL) return;
+    for (int level = (int)walk->depth; level > 0; --level) {
+        volatile uint64_t *table = walk->tables[level];
+        if (!page_table_is_empty(table)) return;
+
+        const uint64_t physical = physical_from_hhdm_pointer((const void *)table);
+        if (physical == UINT64_MAX || owned_table_index(physical) == owned_table_count)
+            return;
+
+        volatile uint64_t *parent = walk->tables[level - 1];
+        if (parent == NULL) return;
+        const uint16_t parent_index = walk->indexes[level - 1];
+        const uint64_t parent_entry = parent[parent_index];
+        if ((parent_entry & X86_PAGE_PRESENT) == 0u ||
+            (parent_entry & physical_address_mask) != physical)
+            return;
+
+        parent[parent_index] = 0;
+        __asm__ volatile ("mfence" : : : "memory");
+        /* Flush paging-structure cache entries after detaching this level and
+           before its physical page can be returned to the allocator. */
+        invalidate_page(virtual_address);
+        if (!free_owned_table(table)) {
+            parent[parent_index] = parent_entry;
+            __asm__ volatile ("mfence" : : : "memory");
+            invalidate_page(virtual_address);
+            return;
+        }
+        walk->tables[level] = NULL;
+    }
 }
 
 int nova_vmm_init(uint64_t offset) {
@@ -220,6 +319,8 @@ int nova_vmm_init(uint64_t offset) {
     if (root_physical == 0) return 0;
     root_table = table_from_physical(root_physical);
     if (root_table == NULL) return 0;
+    owned_table_count = 0;
+    reclaimed_page_table_count = 0;
 
     vmm_ready = 1;
     return 1;
@@ -238,10 +339,15 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
         return 0;
 
     const uint64_t saved_flags = irq_save();
-    volatile uint64_t *leaf = NULL;
-    if (!locate_leaf(virtual_address, &leaf,
-                     (flags & NOVA_VMM_USER) != 0, 1) || leaf == NULL ||
-        (*leaf & X86_PAGE_PRESENT) != 0) {
+    struct page_table_walk walk;
+    if (!locate_page_tables(virtual_address, &walk,
+                            (flags & NOVA_VMM_USER) != 0, 1) ||
+        walk.leaf == NULL) {
+        reclaim_empty_owned_tables(&walk, virtual_address);
+        irq_restore(saved_flags);
+        return 0;
+    }
+    if ((*walk.leaf & X86_PAGE_PRESENT) != 0) {
         irq_restore(saved_flags);
         return 0;
     }
@@ -254,7 +360,7 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
     else if ((flags & NOVA_VMM_WRITE_THROUGH) != 0)
         apply_pat_index(&entry, pat_write_through_index);
     if ((flags & NOVA_VMM_EXECUTE) == 0) entry |= X86_PAGE_NX;
-    *leaf = entry;
+    *walk.leaf = entry;
     invalidate_page(virtual_address);
     ++map_operations;
     irq_restore(saved_flags);
@@ -269,16 +375,17 @@ int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
         return 0;
 
     const uint64_t saved_flags = irq_save();
-    volatile uint64_t *leaf = NULL;
-    if (!locate_leaf(virtual_address, &leaf, 0, 0) || leaf == NULL ||
-        (*leaf & X86_PAGE_PRESENT) == 0) {
+    struct page_table_walk walk;
+    if (!locate_page_tables(virtual_address, &walk, 0, 0) ||
+        walk.leaf == NULL || (*walk.leaf & X86_PAGE_PRESENT) == 0) {
         irq_restore(saved_flags);
         return 0;
     }
 
-    *physical_address = *leaf & physical_address_mask;
-    *leaf = 0;
+    *physical_address = *walk.leaf & physical_address_mask;
+    *walk.leaf = 0;
     invalidate_page(virtual_address);
+    reclaim_empty_owned_tables(&walk, virtual_address);
     ++unmap_operations;
     irq_restore(saved_flags);
     return 1;
@@ -374,6 +481,8 @@ void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
     stats->root_physical = root_physical;
     stats->map_operations = map_operations;
     stats->unmap_operations = unmap_operations;
+    stats->owned_page_table_pages = owned_table_count;
+    stats->reclaimed_page_table_pages = reclaimed_page_table_count;
     stats->ready = vmm_ready;
     stats->nx_enabled = nx_enabled;
     stats->write_protect_enabled = write_protect_enabled;
