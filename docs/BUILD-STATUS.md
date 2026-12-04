@@ -79,7 +79,7 @@ Allocation reserves both guards before mapping frames. If construction fails, ma
 
 Host tests verify slot bounds, maximum stack size, canonical page alignment and isolation. The normal QEMU boot allocates a four-page stack, verifies zero-filled memory at both ends of every page, checks supervisor writable/NX translations, checks that guards reject mapping, frees and reuses the slot with a fresh generation, and requires guard counts to return to baseline. Separate fault-injection ISOs write to each guard; CI requires a not-present supervisor write #PF with the exact CR2 address on IST3.
 
-The fixed 64 KiB Limine entry stack and the static TSS IST1/IST2/IST3 exception stacks are not converted in this milestone. No scheduler, thread creation, stack switching, per-CPU stacks or SMP locking is implemented yet.
+The fixed 64 KiB Limine entry stack remains the unguarded early-boot stack. The continuing shell and the active exception handlers use page-backed guarded stacks, as described below. This remains a single-CPU memory-management design.
 
 
 ## M3 — Guard-backed runtime exception stacks
@@ -88,7 +88,7 @@ After PMM, VMM and the guarded kernel-stack allocator are initialized, NOVA now 
 
 The normal QEMU boot requires the explicit dynamic-IST activation marker. A QMP test injects a real NMI after the handoff and verifies that the NMI handler runs through IST2. The double-fault injection now runs after this handoff and therefore exercises the guard-backed IST1. Lower/upper stack-fault images write to the active IST3 stack's own guard pages; CI verifies the exact CR2 addresses and confirms the page-fault handler itself successfully uses the new IST3 stack.
 
-The fixed 64 KiB Limine entry stack and TSS RSP0 are unchanged. The kernel still has no ring-3 execution, scheduler, context switch, per-CPU stack ownership or SMP-safe memory management. Static early-boot IST buffers remain reserved in BSS as fallback storage; they are not dynamically reclaimed.
+The fixed 64 KiB Limine entry stack and TSS RSP0 are unchanged. The kernel still has no ring-3 execution or preemptive scheduler. It has a cooperative ring-0 thread subsystem, but no per-CPU scheduler or SMP-safe memory management. Static early-boot IST buffers remain reserved in BSS as fallback storage; they are not dynamically reclaimed.
 
 
 ## M3 — Guarded runtime kernel execution stack
@@ -97,7 +97,7 @@ After memory management and guarded IST1/IST2/IST3 stacks are initialized, NOVA 
 
 The 64 KiB Limine entry stack remains the early boot stack used while the allocator and hardware managers initialize; it is no longer the stack used by the continuing shell loop. A separate pair of QEMU fault-injection images write to the low and high guards of the active runtime stack. CI checks that the runtime RSP marker is present and that both accesses raise supervisor not-present #PFs with the exact CR2 addresses while the dynamic IST3 handler remains operational. Once the runtime stack is allocated, TSS.RSP0 is updated to its top and read back before switching execution stacks. The update rejects a noncanonical, zero or misaligned top and refuses to alias IST1, IST2 or IST3.
 
-TSS.RSP0 is now prepared with the guarded stack but is not exercised by a privilege transition because NOVA has no ring-3 entry path, scheduler or context switching. This milestone does not reclaim the early boot stack or provide per-thread/per-CPU stack ownership. PMM/VMM and guard registry operations remain single-CPU.
+TSS.RSP0 is prepared with the guarded runtime stack but is not exercised by a privilege transition because NOVA has no ring-3 entry path. The early boot stack is not reclaimed. TSS.RSP0 is not updated on each cooperative thread switch, because all current threads remain in ring 0. PMM/VMM and guard registry operations remain single-CPU.
 
 
 ## M4 — Cooperative guarded kernel threads
@@ -105,5 +105,14 @@ TSS.RSP0 is now prepared with the guarded stack but is not exercised by a privil
 NOVA now has a bounded cooperative ring-0 thread subsystem on the current x86_64 single-CPU address space. Creating a thread allocates its own four-page supervisor/NX stack through the guarded kernel-stack allocator and builds an ABI-aligned initial context frame. The assembly context switch preserves the System V callee-saved general-purpose registers (RBP, RBX and R12–R15) and the outgoing RSP. A new-thread trampoline validates its live RSP against the assigned stack before invoking the entry function; returning from the entry marks the thread finished and yields to another ready thread or the caller.
 
 The scheduler uses round-robin voluntary yielding. There is no timer preemption, blocking wait queue, priority scheduling, user-mode execution, per-CPU scheduler or SMP synchronization. All threads run in ring 0 in the same address space; the TSS RSP0 remains the shared runtime stack because no CPL3 transition path exists.
+
+Host tests validate the initial stack-frame layout, ABI entry alignment, argument/entry register slots and invalid input rejection. Normal QEMU boot starts two workers on separate guarded stacks; each performs five iterations and yields, then exits. The probe requires both workers to complete, verifies each initial RSP lies within its own stack, checks that context switches occurred, and confirms finished stack mappings/guards are released before shell startup. The `threads` command reports created/completed counts, context switches, stack-check results and current states.
+
+
+## M4 — Cooperative guarded kernel threads
+
+NOVA now has a bounded cooperative ring-0 thread subsystem on the current x86_64 single-CPU address space. Creating a thread allocates its own four-page supervisor/NX stack through the guarded kernel-stack allocator and builds an ABI-aligned initial context frame. The assembly context switch preserves the System V callee-saved general-purpose registers (RBP, RBX and R12–R15) and the outgoing RSP. A new-thread trampoline validates its live RSP against the assigned stack before invoking the entry function; returning from the entry marks the thread finished and yields to another ready thread or the caller.
+
+The scheduler uses round-robin voluntary yielding. There is no timer preemption, blocking wait queue, priority scheduling, user-mode execution, per-CPU scheduler or SMP synchronization. All threads run in ring 0 in the same address space; TSS RSP0 remains the shared runtime stack because no CPL3 transition path exists.
 
 Host tests validate the initial stack-frame layout, ABI entry alignment, argument/entry register slots and invalid input rejection. Normal QEMU boot starts two workers on separate guarded stacks; each performs five iterations and yields, then exits. The probe requires both workers to complete, verifies each initial RSP lies within its own stack, checks that context switches occurred, and confirms finished stack mappings/guards are released before shell startup. The `threads` command reports created/completed counts, context switches, stack-check results and current states.
