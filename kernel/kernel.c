@@ -184,6 +184,10 @@ static void print_vmm_summary(void) {
     print_unsigned(stats.map_operations);
     console_write("; unmap operations: ");
     print_unsigned(stats.unmap_operations);
+    console_write("\nProtect operations: ");
+    print_unsigned(stats.protect_operations);
+    console_write("; reserved guard pages: ");
+    print_unsigned(stats.guard_pages_reserved);
     console_write("\nVMM-owned page-table pages: ");
     print_unsigned(stats.owned_page_table_pages);
     console_write("; reclaimed empty pages: ");
@@ -680,8 +684,11 @@ void kernel_main(void) {
     int vmm_ready = 0;
     int vmm_probe_ok = 0;
     int vmm_reclaim_probe_ok = 0;
+    int vmm_protect_probe_ok = 0;
+    int vmm_guard_probe_ok = 0;
     const uint64_t vmm_test_virtual = 0x0000400000000000ull;
     const uint64_t vmm_test_virtual_sibling = vmm_test_virtual + NOVA_PAGE_SIZE;
+    const uint64_t vmm_guard_test_virtual = 0x0000500000000000ull;
     if (pmm_ready && hhdm != NULL)
         vmm_ready = nova_vmm_init(hhdm->offset);
     if (vmm_ready) {
@@ -737,6 +744,31 @@ void kernel_main(void) {
                         *mapped == 0x4e4f5641564d4d31ull;
                     const int sibling_value_ok =
                         *sibling_mapped == 0x4e4f5641564d4d32ull;
+
+                    const int read_only_set =
+                        nova_vmm_protect(vmm_test_virtual, 0u);
+                    uint64_t protected_physical = 0;
+                    uint64_t protected_flags = 0;
+                    const int read_only_verified =
+                        nova_vmm_translate(vmm_test_virtual, &protected_physical,
+                                           &protected_flags) &&
+                        protected_physical == test_physical &&
+                        (protected_flags & NOVA_VMM_WRITE) == 0u &&
+                        (protected_flags & NOVA_VMM_EXECUTE) == 0u;
+                    const int write_execute_rejected =
+                        !nova_vmm_protect(vmm_test_virtual,
+                                          NOVA_VMM_WRITE | NOVA_VMM_EXECUTE);
+                    const int write_restored =
+                        nova_vmm_protect(vmm_test_virtual, NOVA_VMM_WRITE) &&
+                        nova_vmm_translate(vmm_test_virtual, &protected_physical,
+                                           &protected_flags) &&
+                        protected_physical == test_physical &&
+                        (protected_flags & NOVA_VMM_WRITE) != 0u &&
+                        (protected_flags & NOVA_VMM_EXECUTE) == 0u;
+                    vmm_protect_probe_ok =
+                        read_only_set && read_only_verified &&
+                        write_execute_rejected && write_restored;
+
                     struct nova_vmm_stats vmm_after_map;
                     nova_vmm_get_stats(&vmm_after_map);
 
@@ -776,6 +808,7 @@ void kernel_main(void) {
                         first_translation_ok && first_flags_ok &&
                         sibling_translation_ok && sibling_flags_ok &&
                         first_value_ok && sibling_value_ok &&
+                        vmm_protect_probe_ok &&
                         first_unmap_ok && first_absent && sibling_still_present &&
                         sibling_unmap_ok && both_absent &&
                         test_page_released && sibling_page_released;
@@ -796,6 +829,90 @@ void kernel_main(void) {
                             vmm_before.owned_page_table_pages &&
                         tables_reclaimed == tables_created;
                 }
+            }
+        }
+
+        /*
+         * A guard reservation is a software-owned unmapped slot: maps must be
+         * rejected until the reservation is explicitly released. Once released,
+         * the same virtual page must be mappable and protectable again.
+         */
+        void *guard_page = nova_pmm_alloc_page();
+        int guard_page_mapped = 0;
+        int guard_page_released = 0;
+        int guard_reserved = 0;
+        uint64_t guard_physical = UINT64_MAX;
+        if (guard_page != NULL) {
+            guard_physical =
+                (uint64_t)(uintptr_t)guard_page - hhdm->offset;
+            struct nova_vmm_stats guard_before;
+            nova_vmm_get_stats(&guard_before);
+
+            guard_reserved =
+                nova_vmm_guard_reserve(vmm_guard_test_virtual);
+            const int duplicate_guard_rejected =
+                !nova_vmm_guard_reserve(vmm_guard_test_virtual);
+            const int reserved_mapping_rejected =
+                guard_reserved &&
+                !nova_vmm_map(vmm_guard_test_virtual, guard_physical,
+                              NOVA_VMM_WRITE);
+            const int reserved_page_unmapped =
+                !nova_vmm_translate(vmm_guard_test_virtual,
+                                    &unexpected_physical, NULL);
+            const int guard_released =
+                nova_vmm_guard_release(vmm_guard_test_virtual);
+            guard_reserved = guard_reserved && !guard_released;
+
+            const int mapping_after_release =
+                guard_released &&
+                nova_vmm_map(vmm_guard_test_virtual, guard_physical,
+                             NOVA_VMM_WRITE);
+            if (mapping_after_release) {
+                guard_page_mapped = 1;
+                volatile uint64_t *guard_probe =
+                    (volatile uint64_t *)(uintptr_t)vmm_guard_test_virtual;
+                *guard_probe = 0x4e4f564147554152ull;
+
+                const int guard_read_only =
+                    nova_vmm_protect(vmm_guard_test_virtual, 0u);
+                uint64_t guard_translated = 0;
+                uint64_t guard_flags = 0;
+                const int guard_read_only_verified =
+                    nova_vmm_translate(vmm_guard_test_virtual,
+                                       &guard_translated, &guard_flags) &&
+                    guard_translated == guard_physical &&
+                    (guard_flags & NOVA_VMM_WRITE) == 0u &&
+                    (guard_flags & NOVA_VMM_EXECUTE) == 0u;
+                const int guard_wx_rejected =
+                    !nova_vmm_protect(vmm_guard_test_virtual,
+                                      NOVA_VMM_WRITE | NOVA_VMM_EXECUTE);
+                const int guard_write_restored =
+                    nova_vmm_protect(vmm_guard_test_virtual, NOVA_VMM_WRITE) &&
+                    nova_vmm_translate(vmm_guard_test_virtual,
+                                       &guard_translated, &guard_flags) &&
+                    (guard_flags & NOVA_VMM_WRITE) != 0u &&
+                    (guard_flags & NOVA_VMM_EXECUTE) == 0u;
+                const int guard_value_ok =
+                    *guard_probe == 0x4e4f564147554152ull;
+
+                uint64_t guard_removed = 0;
+                const int guard_unmapped =
+                    nova_vmm_unmap(vmm_guard_test_virtual, &guard_removed) &&
+                    guard_removed == guard_physical;
+                if (guard_unmapped) {
+                    guard_page_mapped = 0;
+                    guard_page_released = nova_pmm_free_page(guard_page);
+                }
+                struct nova_vmm_stats guard_after;
+                nova_vmm_get_stats(&guard_after);
+                vmm_guard_probe_ok =
+                    duplicate_guard_rejected && reserved_mapping_rejected &&
+                    reserved_page_unmapped && guard_read_only &&
+                    guard_read_only_verified && guard_wx_rejected &&
+                    guard_write_restored && guard_value_ok && guard_unmapped &&
+                    guard_page_released &&
+                    guard_after.guard_pages_reserved ==
+                        guard_before.guard_pages_reserved;
             }
         }
 
@@ -821,9 +938,40 @@ void kernel_main(void) {
             (void)nova_pmm_free_page(test_page);
         if (!sibling_page_mapped && !sibling_page_released && sibling_page != NULL)
             (void)nova_pmm_free_page(sibling_page);
+        if (guard_reserved)
+            (void)nova_vmm_guard_release(vmm_guard_test_virtual);
+        if (guard_page_mapped) {
+            uint64_t removed = 0;
+            if (nova_vmm_unmap(vmm_guard_test_virtual, &removed) &&
+                removed == guard_physical) {
+                guard_page_mapped = 0;
+                guard_page_released = nova_pmm_free_page(guard_page);
+            }
+        }
+        if (!guard_page_mapped && !guard_page_released && guard_page != NULL)
+            (void)nova_pmm_free_page(guard_page);
     }
     console_write(vmm_probe_ok ? "Virtual-memory mapper: map, write, translate, NX and unmap verified.\n" : "Virtual-memory mapper: unavailable or failed verification.\n");
     console_write(vmm_reclaim_probe_ok ? "Virtual-memory mapper: empty VMM-owned page-table levels reclaimed on final sibling unmap.\n" : "Virtual-memory mapper: page-table reclamation verification failed or unavailable.\n");
+    console_write(vmm_protect_probe_ok ? "Virtual-memory mapper: per-page protection updates verified; W+X rejected.\n" : "Virtual-memory mapper: protection update verification failed or unavailable.\n");
+    console_write(vmm_guard_probe_ok ? "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released.\n" : "Virtual-memory mapper: guard reservation verification failed or unavailable.\n");
+#if defined(NOVA_TEST_GUARD_FAULT)
+    const uint64_t guard_fault_address = 0x0000500000000000ull;
+    void *guard_fault_page = nova_pmm_alloc_page();
+    uint64_t guard_fault_physical = guard_fault_page != NULL ?
+        (uint64_t)(uintptr_t)guard_fault_page - hhdm->offset : UINT64_MAX;
+    if (!vmm_guard_probe_ok || guard_fault_page == NULL ||
+        !nova_vmm_guard_reserve(guard_fault_address) ||
+        nova_vmm_map(guard_fault_address, guard_fault_physical, NOVA_VMM_WRITE) ||
+        nova_vmm_translate(guard_fault_address, &unexpected_physical, NULL)) {
+        console_write("NOVA TEST ERROR: guard-page fault injection precondition failed.\n");
+        stop_machine();
+    }
+    console_write("NOVA GUARD TEST: reserved address remains unmapped; provoking supervisor write fault.\n");
+    *(volatile uint64_t *)(uintptr_t)guard_fault_address = 0x4e4f564147554152ull;
+    console_write("NOVA TEST ERROR: guard-page access unexpectedly succeeded.\n");
+    stop_machine();
+#endif
 #if defined(NOVA_TEST_DOUBLE_FAULT)
     const uint64_t double_fault_probe = 0x0000600000000000ull;
     uint64_t unexpected_mapping = 0;
