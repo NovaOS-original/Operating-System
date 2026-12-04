@@ -705,6 +705,40 @@ static void kernel_runtime_main(void *context) {
     }
 }
 
+static int verify_vmm_user_aperture_policy(void) {
+    const uint64_t first = NOVA_VMM_USER_BASE;
+    const uint64_t last = NOVA_VMM_USER_LIMIT - NOVA_PAGE_SIZE;
+    uint64_t physical = 0;
+    int checks_ok =
+        nova_vmm_is_user_aperture_address(first) &&
+        nova_vmm_is_user_aperture_address(last) &&
+        !nova_vmm_is_user_aperture_address(first - NOVA_PAGE_SIZE) &&
+        !nova_vmm_is_user_aperture_address(NOVA_VMM_USER_LIMIT) &&
+        nova_vmm_validate_user_mapping(
+            first, NOVA_VMM_USER | NOVA_VMM_EXECUTE) &&
+        nova_vmm_validate_user_mapping(
+            first + NOVA_PAGE_SIZE, NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+        !nova_vmm_validate_user_mapping(
+            first, NOVA_VMM_USER | NOVA_VMM_WRITE | NOVA_VMM_EXECUTE) &&
+        !nova_vmm_validate_kernel_mapping(first, NOVA_VMM_WRITE) &&
+        !nova_vmm_validate_kernel_mapping(
+            first, NOVA_VMM_USER | NOVA_VMM_EXECUTE) &&
+        nova_vmm_validate_kernel_mapping(
+            0x0000500000000000ull, NOVA_VMM_WRITE) &&
+        !nova_vmm_translate(first, &physical, NULL) &&
+        !nova_vmm_translate(last, &physical, NULL);
+
+    /* The active kernel root cannot populate the reserved user PML4 slot. */
+    const int supervisor_map_rejected =
+        !nova_vmm_map(first, 0x1000u, NOVA_VMM_WRITE);
+    const int user_map_rejected =
+        !nova_vmm_map(first, 0x1000u,
+                      NOVA_VMM_USER | NOVA_VMM_EXECUTE);
+    const int guard_rejected = !nova_vmm_guard_reserve(first);
+    return checks_ok && supervisor_map_rejected &&
+           user_map_rejected && guard_rejected;
+}
+
 static int verify_guarded_rsp0_stack(
     const struct nova_kernel_stack *entry_stack,
     const struct nova_kernel_stack *execution_stack) {
@@ -1033,6 +1067,7 @@ void kernel_main(void) {
     int vmm_reclaim_probe_ok = 0;
     int vmm_protect_probe_ok = 0;
     int vmm_guard_probe_ok = 0;
+    int vmm_user_aperture_probe_ok = 0;
     const uint64_t vmm_test_virtual = 0x0000400000000000ull;
     const uint64_t vmm_test_virtual_sibling = vmm_test_virtual + NOVA_PAGE_SIZE;
     const uint64_t vmm_guard_test_virtual = 0x0000500000000000ull;
@@ -1302,6 +1337,8 @@ void kernel_main(void) {
     console_write(vmm_reclaim_probe_ok ? "Virtual-memory mapper: empty VMM-owned page-table levels reclaimed on final sibling unmap.\n" : "Virtual-memory mapper: page-table reclamation verification failed or unavailable.\n");
     console_write(vmm_protect_probe_ok ? "Virtual-memory mapper: per-page protection updates verified; W+X rejected.\n" : "Virtual-memory mapper: protection update verification failed or unavailable.\n");
     console_write(vmm_guard_probe_ok ? "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released.\n" : "Virtual-memory mapper: guard reservation verification failed or unavailable.\n");
+    vmm_user_aperture_probe_ok = vmm_ready && verify_vmm_user_aperture_policy();
+    console_write(vmm_user_aperture_probe_ok ? "Virtual-memory manager: reserved user PML4 aperture rejects kernel/user-root mappings until address-space APIs exist.\n" : "Virtual-memory manager: user aperture policy verification failed or unavailable.\n");
 #if defined(NOVA_TEST_GUARD_FAULT)
     const uint64_t guard_fault_address = 0x0000500000000000ull;
     uint64_t guard_fault_unexpected_physical = 0;
