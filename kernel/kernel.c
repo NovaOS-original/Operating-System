@@ -725,6 +725,7 @@ static int verify_vmm_address_space_root_lifecycle(void) {
     struct nova_vmm_address_space space = {0};
     if (!nova_vmm_address_space_create(&space))
         return 0;
+    const struct nova_vmm_address_space stale_handle = space;
 
     uint64_t clone_physical = 0, clone_flags = 0;
     uint64_t ignored = 0;
@@ -738,9 +739,12 @@ static int verify_vmm_address_space_root_lifecycle(void) {
         !nova_vmm_address_space_translate(
             &space, NOVA_VMM_USER_LIMIT - NOVA_PAGE_SIZE, &ignored, NULL);
 
+    /* A live clone must not be destroyed while it is the active CR3. */
     if (checks_ok && nova_vmm_address_space_activate(&space)) {
+        checks_ok = !nova_vmm_address_space_destroy(&space);
         kernel_stack_probe = 0x4e4f564153574954ull;
-        checks_ok = kernel_stack_probe == 0x4e4f564153574954ull &&
+        checks_ok = checks_ok &&
+            kernel_stack_probe == 0x4e4f564153574954ull &&
             nova_vmm_translate(probe_virtual, &clone_physical, &clone_flags) &&
             clone_physical == original_physical &&
             clone_flags == original_flags &&
@@ -749,9 +753,12 @@ static int verify_vmm_address_space_root_lifecycle(void) {
         checks_ok = 0;
     }
 
-    /* Always return to the boot/kernel root before releasing the clone. */
+    /*
+     * This is essential even if a previous check failed: never continue boot
+     * with an unexpected clone active, and never free an active root.
+     */
     if (!nova_vmm_address_space_activate_kernel())
-        return 0;
+        stop_machine();
 
     struct nova_vmm_stats restored_vmm;
     nova_vmm_get_stats(&restored_vmm);
@@ -762,7 +769,38 @@ static int verify_vmm_address_space_root_lifecycle(void) {
         clone_physical == original_physical && clone_flags == original_flags;
 
     if (!nova_vmm_address_space_destroy(&space))
-        return 0;
+        stop_machine();
+    checks_ok = checks_ok && !space.ready &&
+        !nova_vmm_address_space_translate(
+            &stale_handle, probe_virtual, &ignored, NULL);
+
+    /* A reused slot must receive a new generation; stale handles stay dead. */
+    struct nova_vmm_address_space reused = {0};
+    if (!nova_vmm_address_space_create(&reused))
+        stop_machine();
+    checks_ok = checks_ok && reused.slot == stale_handle.slot &&
+        reused.generation != stale_handle.generation &&
+        !nova_vmm_address_space_translate(
+            &stale_handle, probe_virtual, &ignored, NULL);
+    if (!nova_vmm_address_space_destroy(&reused))
+        stop_machine();
+
+    /* Fill the bounded registry and require the ninth root to be rejected. */
+    struct nova_vmm_address_space pool[NOVA_VMM_ADDRESS_SPACE_CAPACITY] = {{0}};
+    size_t created = 0;
+    for (; created < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++created) {
+        if (!nova_vmm_address_space_create(&pool[created]))
+            break;
+    }
+    checks_ok = checks_ok && created == NOVA_VMM_ADDRESS_SPACE_CAPACITY;
+    struct nova_vmm_address_space overflow = {0};
+    const int overflow_rejected = !nova_vmm_address_space_create(&overflow);
+    checks_ok = checks_ok && overflow_rejected;
+    while (created > 0u) {
+        --created;
+        if (!nova_vmm_address_space_destroy(&pool[created]))
+            stop_machine();
+    }
 
     struct nova_pmm_stats restored_pmm;
     nova_pmm_get_stats(&restored_pmm);
