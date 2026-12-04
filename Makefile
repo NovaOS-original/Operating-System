@@ -65,6 +65,8 @@ test-host: | $(BUILD)
 	$(BUILD)/pmm-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/vmm_policy.c tests/vmm_policy_test.c -o $(BUILD)/vmm-policy-test
 	$(BUILD)/vmm-policy-test
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/vmm_policy.c kernel/vmm_guard_policy.c tests/vmm_guard_policy_test.c -o $(BUILD)/vmm-guard-policy-test
+	$(BUILD)/vmm-guard-policy-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/heap_policy.c tests/heap_policy_test.c -o $(BUILD)/heap-policy-test
 	$(BUILD)/heap-policy-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/gdt_policy.c tests/gdt_policy_test.c -o $(BUILD)/gdt-policy-test
