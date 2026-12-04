@@ -199,6 +199,32 @@ int nova_keyboard_enable_irq(void) {
     return 1;
 }
 
+int nova_keyboard_disable_irq(void) {
+    if (!controller_ready) return 0;
+    if (!irq_enabled) return 1;
+
+    uint8_t config = 0;
+    irq_setup_stage = 6u; /* Read command byte for rollback. */
+    if (!controller_read_config(&config)) return 0;
+    config &= (uint8_t)~0x01u;
+
+    irq_setup_stage = 7u; /* Disable controller IRQ1 output. */
+    if (!controller_write_config(config)) return 0;
+
+    uint8_t verified = 0;
+    irq_setup_stage = 8u;
+    if (!controller_read_config(&verified)) return 0;
+    irq_config_after = verified;
+    if ((verified & 0x01u) != 0u) {
+        irq_setup_stage = 9u;
+        return 0;
+    }
+
+    irq_setup_stage = 0u;
+    irq_enabled = 0u;
+    return 1;
+}
+
 void nova_keyboard_irq_handler(void) {
     const uint8_t status = inb(PS2_STATUS_PORT);
     if ((status & PS2_STATUS_OUTPUT_FULL) == 0u) {
