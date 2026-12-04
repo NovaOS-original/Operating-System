@@ -15,12 +15,19 @@ int main(void) {
     assert(nova_vmm_guard_registry_find(slots, 4u, first) == 4u);
     assert(!nova_vmm_guard_registry_contains(slots, 4u, first));
     assert(!nova_vmm_guard_registry_reserve(NULL, 4u, first));
+    assert(nova_vmm_guard_registry_find(NULL, 4u, first) == 4u);
+    assert(!nova_vmm_guard_registry_contains(NULL, 4u, first));
+    assert(!nova_vmm_guard_registry_release(NULL, 4u, first));
+    assert(nova_vmm_guard_registry_count(NULL, 4u) == 0u);
     assert(!nova_vmm_guard_registry_reserve(slots, 0u, first));
     assert(!nova_vmm_guard_registry_reserve(slots, 4u, 0u));
     assert(!nova_vmm_guard_registry_reserve(slots, 4u, 0x1001u));
     assert(!nova_vmm_guard_registry_reserve(slots, 4u, 0x0000800000000000ull));
 
     assert(nova_vmm_guard_registry_reserve(slots, 4u, first));
+    /* Duplicate detection is tested while spare capacity still exists. */
+    assert(!nova_vmm_guard_registry_reserve(slots, 4u, first));
+    assert(nova_vmm_guard_registry_count(slots, 4u) == 1u);
     assert(nova_vmm_guard_registry_reserve(slots, 4u, second));
     assert(nova_vmm_guard_registry_reserve(slots, 4u, third));
     assert(nova_vmm_guard_registry_reserve(slots, 4u, fourth));
