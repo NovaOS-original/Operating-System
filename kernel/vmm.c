@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "nova/pmm.h"
 #include "nova/vmm.h"
+#include "nova/vmm_guard_policy.h"
 
 #define X86_PAGE_PRESENT (1ull << 0)
 #define X86_PAGE_WRITE   (1ull << 1)
@@ -19,7 +20,7 @@
 #define X86_PAGE_SIZE    4096ull
 #define X86_MAX_PHYS_BITS 52u
 #define NOVA_VMM_MAX_OWNED_TABLES 1024u
-#define NOVA_VMM_MAX_GUARD_PAGES 256u
+#define NOVA_VMM_MAX_GUARD_PAGES NOVA_VMM_GUARD_PAGE_CAPACITY
 
 static uint64_t hhdm_offset;
 static uint64_t physical_address_mask;
@@ -172,14 +173,15 @@ static uint64_t physical_from_hhdm_pointer(const void *pointer) {
 }
 
 static size_t guard_page_index(uint64_t virtual_address) {
-    for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i) {
-        if (guard_virtual_pages[i] == virtual_address) return i;
-    }
-    return NOVA_VMM_MAX_GUARD_PAGES;
+    return nova_vmm_guard_registry_find(guard_virtual_pages,
+                                        NOVA_VMM_MAX_GUARD_PAGES,
+                                        virtual_address);
 }
 
 static int guard_page_is_reserved(uint64_t virtual_address) {
-    return guard_page_index(virtual_address) != NOVA_VMM_MAX_GUARD_PAGES;
+    return nova_vmm_guard_registry_contains(guard_virtual_pages,
+                                            NOVA_VMM_MAX_GUARD_PAGES,
+                                            virtual_address);
 }
 
 static size_t owned_table_index(uint64_t physical) {
@@ -342,6 +344,9 @@ int nova_vmm_init(uint64_t offset) {
     if (root_table == NULL) return 0;
     owned_table_count = 0;
     reclaimed_page_table_count = 0;
+    guard_page_count = 0;
+    for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
+        guard_virtual_pages[i] = 0u;
 
     vmm_ready = 1;
     return 1;
@@ -458,17 +463,11 @@ int nova_vmm_guard_reserve(uint64_t virtual_address) {
         return 0;
     }
 
-    for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i) {
-        if (guard_virtual_pages[i] == 0u) {
-            guard_virtual_pages[i] = virtual_address;
-            ++guard_page_count;
-            irq_restore(saved_flags);
-            return 1;
-        }
-    }
-
+    const int reserved = nova_vmm_guard_registry_reserve(
+        guard_virtual_pages, NOVA_VMM_MAX_GUARD_PAGES, virtual_address);
+    if (reserved) ++guard_page_count;
     irq_restore(saved_flags);
-    return 0;
+    return reserved;
 }
 
 int nova_vmm_guard_release(uint64_t virtual_address) {
@@ -476,13 +475,13 @@ int nova_vmm_guard_release(uint64_t virtual_address) {
         return 0;
 
     const uint64_t saved_flags = irq_save();
-    const size_t index = guard_page_index(virtual_address);
-    if (index == NOVA_VMM_MAX_GUARD_PAGES) {
+    const int released = nova_vmm_guard_registry_release(
+        guard_virtual_pages, NOVA_VMM_MAX_GUARD_PAGES, virtual_address);
+    if (!released) {
         irq_restore(saved_flags);
         return 0;
     }
 
-    guard_virtual_pages[index] = 0u;
     if (guard_page_count != 0u) --guard_page_count;
     irq_restore(saved_flags);
     return 1;
@@ -601,7 +600,9 @@ void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
     stats->map_operations = map_operations;
     stats->unmap_operations = unmap_operations;
     stats->protect_operations = protect_operations;
-    stats->guard_pages_reserved = guard_page_count;
+    stats->guard_pages_reserved =
+        nova_vmm_guard_registry_count(guard_virtual_pages,
+                                      NOVA_VMM_MAX_GUARD_PAGES);
     stats->owned_page_table_pages = owned_table_count;
     stats->reclaimed_page_table_pages = reclaimed_page_table_count;
     stats->ready = vmm_ready;
