@@ -247,13 +247,14 @@ struct page_table_walk {
 static int locate_page_tables(uint64_t virtual_address,
                               struct page_table_walk *walk,
                               int user_mapping, int create) {
-    if (walk == NULL || root_table == NULL) return 0;
+    if (walk == NULL) return 0;
     for (size_t i = 0; i < 4u; ++i) {
         walk->tables[i] = NULL;
         walk->indexes[i] = 0;
     }
     walk->leaf = NULL;
     walk->depth = 0;
+    if (root_table == NULL) return 0;
     walk->indexes[0] = (uint16_t)((virtual_address >> 39) & 0x1ffu);
     walk->indexes[1] = (uint16_t)((virtual_address >> 30) & 0x1ffu);
     walk->indexes[2] = (uint16_t)((virtual_address >> 21) & 0x1ffu);
