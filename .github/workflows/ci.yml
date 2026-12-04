@@ -41,6 +41,7 @@ jobs:
              grep -q "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
+             grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
              grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
@@ -196,6 +197,55 @@ jobs:
             cat build-doublefault/qemu-doublefault.log
             exit 1
           fi
+      - name: Build lower kernel-stack guard fault ISO
+        run: make kstackguardlowfault-test-iso
+
+      - name: Verify lower kernel-stack guard diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-kstackguardlowfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-kstackguardlowfault/qemu-kstackguardlowfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "NOVA KSTACK GUARD TEST: provoking supervisor write at the lower stack guard." build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
+             grep -Fq "Page-fault address (CR2): 0xfffffe0000000000" build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-kstackguardlowfault/qemu-kstackguardlowfault.log; then
+            echo "NOVA OS lower kernel-stack guard fault test passed."
+          else
+            echo "Lower kernel-stack guard fault test failed (QEMU exit: $qemu_status)."
+            cat build-kstackguardlowfault/qemu-kstackguardlowfault.log
+            exit 1
+          fi
+
+      - name: Build upper kernel-stack guard fault ISO
+        run: make kstackguardhighfault-test-iso
+
+      - name: Verify upper kernel-stack guard diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-kstackguardhighfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-kstackguardhighfault/qemu-kstackguardhighfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "NOVA KSTACK GUARD TEST: provoking supervisor write at the upper stack guard." build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
+             grep -Fq "Page-fault address (CR2): 0xfffffe0000005000" build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-kstackguardhighfault/qemu-kstackguardhighfault.log; then
+            echo "NOVA OS upper kernel-stack guard fault test passed."
+          else
+            echo "Upper kernel-stack guard fault test failed (QEMU exit: $qemu_status)."
+            cat build-kstackguardhighfault/qemu-kstackguardhighfault.log
+            exit 1
+          fi
       - name: Upload kernel, ISO and serial log
         if: always()
         uses: actions/upload-artifact@v4
@@ -218,6 +268,12 @@ jobs:
             build-heapguardlowfault/kernel.elf
             build-heapguardlowfault/novaos.iso
             build-heapguardlowfault/qemu-heapguardlowfault.log
+            build-kstackguardlowfault/kernel.elf
+            build-kstackguardlowfault/novaos.iso
+            build-kstackguardlowfault/qemu-kstackguardlowfault.log
+            build-kstackguardhighfault/kernel.elf
+            build-kstackguardhighfault/novaos.iso
+            build-kstackguardhighfault/qemu-kstackguardhighfault.log
             build-doublefault/kernel.elf
             build-doublefault/novaos.iso
             build-doublefault/qemu-doublefault.log
