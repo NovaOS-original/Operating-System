@@ -35,7 +35,9 @@
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
 - [x] Reclaim empty VMM-owned intermediate page-table pages after the final mapping is removed; QEMU verifies sibling retention and final reclamation
 - [ ] Independent virtual address-space lifecycle and page-table reclamation across multiple address spaces
-- [ ] Guard pages, mapping replacement/protection-update APIs and full page-table audit
+- [x] Per-page 4 KiB mapping protection updates for write/user/execute/PAT flags; reject W+X and verify downgrade/restore in QEMU
+- [x] Bounded 256-slot unmapped guard-page reservations that reject VMM mappings until explicitly released; QEMU verifies a write causes #PF at the reserved CR2 address
+- [ ] Integrate guard reservations into kernel/heap/thread-stack allocation and complete the existing page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
 - [ ] Fault-safe copy between kernel and future user address spaces
 
