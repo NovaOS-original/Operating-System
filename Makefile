@@ -21,9 +21,9 @@ LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
 SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/vmm_guard_policy.c kernel/heap.c kernel/kstack.c kernel/kstack_policy.c kernel/heap_policy.c kernel/gdt_policy.c kernel/acpi.c kernel/acpi_policy.c kernel/pci.c kernel/pci_policy.c kernel/lapic.c kernel/lapic_policy.c kernel/ioapic.c kernel/ioapic_policy.c kernel/ioapic_route_policy.c kernel/keyboard_policy.c
-OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o
+OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o $(BUILD)/stack_switch.o
 
-.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso doublefault-test-iso guardfault-test-iso heapguardfault-test-iso heapguardlowfault-test-iso kstackguardlowfault-test-iso kstackguardhighfault-test-iso
+.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso doublefault-test-iso guardfault-test-iso heapguardfault-test-iso heapguardlowfault-test-iso kstackguardlowfault-test-iso kstackguardhighfault-test-iso runtimeguardlowfault-test-iso runtimeguardhighfault-test-iso
 all: iso
 
 info:
@@ -48,6 +48,9 @@ $(BUILD)/gdt_runtime.o: kernel/gdt.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/gdt.o: kernel/gdt.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/stack_switch.o: kernel/stack_switch.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/interrupt_controller.o: kernel/interrupts.c | $(BUILD)
@@ -156,3 +159,10 @@ kstackguardlowfault-test-iso:
 
 kstackguardhighfault-test-iso:
 	$(MAKE) BUILD=build-kstackguardhighfault EXTRA_CFLAGS=-DNOVA_TEST_KSTACK_GUARD_HIGH_FAULT iso
+
+# Build separate ISOs that fault on the active guarded kernel execution stack.
+runtimeguardlowfault-test-iso:
+	$(MAKE) BUILD=build-runtimeguardlowfault EXTRA_CFLAGS=-DNOVA_TEST_RUNTIME_STACK_GUARD_LOW_FAULT iso
+
+runtimeguardhighfault-test-iso:
+	$(MAKE) BUILD=build-runtimeguardhighfault EXTRA_CFLAGS=-DNOVA_TEST_RUNTIME_STACK_GUARD_HIGH_FAULT iso
