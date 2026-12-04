@@ -2,6 +2,7 @@
 #define NOVA_VMM_H
 
 #include <stdint.h>
+#include "nova/vmm_guard_policy.h"
 
 #define NOVA_VMM_WRITE   (1u << 0)
 #define NOVA_VMM_USER    (1u << 1)
