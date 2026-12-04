@@ -19,7 +19,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Reclaim empty intermediate page-table pages allocated and owned by the VMM after the final leaf mapping is unmapped; QEMU verifies sibling mappings keep shared tables alive until the final unmap.
 - [x] Reserve a dedicated user PML4 aperture and reject user mappings through the kernel root; host/QEMU verify the boundary and permission policy.
 - [x] Clone a bounded empty address-space root, preserve shared supervisor kernel mappings, activate/restore CR3 and reclaim the clone after QEMU confirms the live kernel stack remains accessible.
-- [ ] Add independent user mapping/unmapping/protection, user-frame ownership and page-table reclamation; propagate kernel mappings safely to live roots; add distinct user-page isolation tests and SMP-safe TLB shootdowns.
+- [x] Add bounded per-address-space zero-filled user-page allocation, USER/NX/W^X protection changes, PMM frame ownership, unmap and empty private-table reclamation; QEMU verifies user/kernel root separation and effective permissions.
+- [ ] Add ELF/user code loading, fault-safe user copies, ring-3 transition and isolation tests with distinct process mappings; propagate kernel mappings safely to live roots and add SMP-safe TLB shootdowns.
 - [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
 - [x] Per-page 4 KiB protection-update API for existing mappings; QEMU verifies read-only downgrade, writable restoration and W+X rejection.
 - [x] Bounded software guard-page reservation registry blocks ordinary VMM mapping while a virtual page is reserved; QEMU verifies the expected supervisor #PF/CR2/IST3 result.
