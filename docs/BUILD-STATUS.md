@@ -105,3 +105,14 @@ TSS.RSP0 is prepared with a dedicated guarded stack but is not exercised by a pr
 The x86_64 four-level paging layout now reserves PML4 index 224, the 512 GiB interval beginning at `0x0000700000000000`, exclusively for future user-space mappings. The existing active-kernel VMM APIs validate kernel mappings as supervisor-only and reject every map, protect, unmap or global guard reservation that targets this aperture. User mappings must carry the user permission, remain inside the aperture and satisfy the same W^X/cache-policy checks. This prevents the kernel-only root or its global guard registry from accidentally consuming addresses reserved for future process roots.
 
 Host tests verify the aperture boundaries, exact PML4 index/size, first and last valid pages, alignment, W^X rejection and user/kernel permission separation. The normal QEMU boot probe confirms the aperture is currently unmapped and both supervisor/user mapping attempts plus global guard reservation are rejected. This is a reservation and policy boundary only: NOVA does not yet create independent CR3 roots, map user pages, switch address spaces or run ring 3.
+
+
+## M3 — Initial address-space root lifecycle
+
+The VMM now supports a bounded registry of eight empty address-space root clones. Creation allocates a dedicated zero-filled PML4 page, copies the current kernel root entries so existing supervisor kernel, HHDM and device mappings remain visible, and leaves the reserved user PML4 index 224 empty. Root handles carry a generation and registry slot; stale, forged or already-released handles are rejected.
+
+A clone can be inspected with a root-specific read-only translator, activated by loading its physical root into CR3, and safely returned to the original kernel root. Destruction is allowed only for an inactive registered clone whose reserved user slot is empty and whose shared kernel PML4 entries still match the original root; only the clone's own root page is returned to PMM. The implementation refuses to guess ownership or free shared kernel page tables.
+
+The QEMU boot probe translates a live kernel stack address through the clone, switches CR3 to the clone, writes to the same kernel stack, checks translation again, restores the original CR3, destroys the clone and verifies the PMM free-page count returns to its baseline. CI requires the lifecycle marker.
+
+This is not yet process isolation: no API maps user pages into the clone's reserved slot, there is no per-space user frame ownership or user page-table branch reclamation, and no ring-3 code runs. The current root can still be switched only on the single boot CPU; SMP TLB shootdowns and per-address-space synchronization remain unimplemented. Kernel mappings are shared snapshots of the existing root entries, so kernel mapping propagation to already-created clones is not yet generalized.
