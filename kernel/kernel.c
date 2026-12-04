@@ -705,6 +705,118 @@ static void kernel_runtime_main(void *context) {
     }
 }
 
+static int verify_user_address_space_isolation(void) {
+    struct nova_pmm_stats before, after;
+    nova_pmm_get_stats(&before);
+    struct nova_vmm_address_space first = {0};
+    struct nova_vmm_address_space second = {0};
+    int first_created = nova_vmm_address_space_create(&first);
+    int second_created = first_created &&
+        nova_vmm_address_space_create(&second);
+    int first_mapped = 0, second_mapped = 0;
+    int checks_ok = first_created && second_created;
+
+    const uint64_t shared_virtual_address = NOVA_VMM_USER_BASE + 0x10000u;
+    const uint64_t first_pattern = 0x4e4f564155534552ull;
+    const uint64_t second_pattern = 0x5345504152415445ull;
+    if (checks_ok) {
+        first_mapped = nova_vmm_address_space_allocate_user_page(
+            &first, shared_virtual_address, NOVA_VMM_USER | NOVA_VMM_WRITE);
+        second_mapped = first_mapped &&
+            nova_vmm_address_space_allocate_user_page(
+                &second, shared_virtual_address,
+                NOVA_VMM_USER | NOVA_VMM_WRITE);
+        checks_ok = first_mapped && second_mapped;
+    }
+
+    uint64_t first_physical = 0, second_physical = 0;
+    uint64_t first_flags = 0, second_flags = 0;
+    if (checks_ok) {
+        checks_ok =
+            nova_vmm_address_space_translate(
+                &first, shared_virtual_address, &first_physical, &first_flags) &&
+            nova_vmm_address_space_translate(
+                &second, shared_virtual_address, &second_physical, &second_flags) &&
+            first_physical != second_physical &&
+            (first_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) ==
+                (NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+            first_flags == second_flags &&
+            !nova_vmm_translate(shared_virtual_address, &first_physical, NULL);
+    }
+
+    if (checks_ok && nova_vmm_address_space_activate(&first)) {
+        volatile uint64_t *shared =
+            (volatile uint64_t *)(uintptr_t)shared_virtual_address;
+        checks_ok = *shared == 0u;
+        *shared = first_pattern;
+        checks_ok = checks_ok && *shared == first_pattern;
+    } else {
+        checks_ok = 0;
+    }
+    if (!nova_vmm_address_space_activate_kernel())
+        stop_machine();
+
+    if (checks_ok && nova_vmm_address_space_activate(&second)) {
+        volatile uint64_t *shared =
+            (volatile uint64_t *)(uintptr_t)shared_virtual_address;
+        checks_ok = *shared == 0u;
+        *shared = second_pattern;
+        checks_ok = checks_ok && *shared == second_pattern;
+    } else {
+        checks_ok = 0;
+    }
+    if (!nova_vmm_address_space_activate_kernel())
+        stop_machine();
+
+    if (checks_ok && nova_vmm_address_space_activate(&first)) {
+        volatile uint64_t *shared =
+            (volatile uint64_t *)(uintptr_t)shared_virtual_address;
+        checks_ok = *shared == first_pattern;
+    } else {
+        checks_ok = 0;
+    }
+    if (!nova_vmm_address_space_activate_kernel())
+        stop_machine();
+
+    if (checks_ok && nova_vmm_address_space_activate(&second)) {
+        volatile uint64_t *shared =
+            (volatile uint64_t *)(uintptr_t)shared_virtual_address;
+        checks_ok = *shared == second_pattern;
+    } else {
+        checks_ok = 0;
+    }
+    if (!nova_vmm_address_space_activate_kernel())
+        stop_machine();
+
+    if (first_mapped) {
+        if (!nova_vmm_address_space_activate(&first) ||
+            !nova_vmm_address_space_unmap_user_page(
+                &first, shared_virtual_address))
+            stop_machine();
+        first_mapped = 0;
+        if (!nova_vmm_address_space_activate_kernel())
+            stop_machine();
+    }
+    if (second_mapped) {
+        if (!nova_vmm_address_space_activate(&second) ||
+            !nova_vmm_address_space_unmap_user_page(
+                &second, shared_virtual_address))
+            stop_machine();
+        second_mapped = 0;
+        if (!nova_vmm_address_space_activate_kernel())
+            stop_machine();
+    }
+
+    if (second_created && !nova_vmm_address_space_destroy(&second))
+        stop_machine();
+    if (first_created && !nova_vmm_address_space_destroy(&first))
+        stop_machine();
+
+    nova_pmm_get_stats(&after);
+    return checks_ok && after.free_pages == before.free_pages &&
+           !nova_vmm_translate(shared_virtual_address, &first_physical, NULL);
+}
+
 static int verify_vmm_address_space_root_lifecycle(void) {
     struct nova_vmm_stats original_vmm;
     struct nova_pmm_stats original_pmm;
@@ -929,6 +1041,8 @@ static int verify_vmm_address_space_root_lifecycle(void) {
         if (!nova_vmm_address_space_destroy(&pool[created]))
             stop_machine();
     }
+
+    checks_ok = checks_ok && verify_user_address_space_isolation();
 
     struct nova_pmm_stats restored_pmm;
     nova_pmm_get_stats(&restored_pmm);
