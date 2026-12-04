@@ -4,8 +4,8 @@
 #include "nova/pmm.h"
 #include "nova/vmm.h"
 
-#define NOVA_HEAP_BASE 0x0000500000000000ull
-#define NOVA_HEAP_CAPACITY (16ull * 1024ull * 1024ull)
+#define NOVA_HEAP_BASE NOVA_HEAP_VIRTUAL_BASE
+#define NOVA_HEAP_CAPACITY NOVA_HEAP_MAX_BYTES
 #define NOVA_HEAP_BLOCK_MAGIC 0x4e4f564148454150ull
 #define NOVA_HEAP_ALIGNMENT 16ull
 #define NOVA_HEAP_MIN_SPLIT 16ull
@@ -27,6 +27,17 @@ static uint64_t heap_allocated_blocks;
 static struct nova_heap_block *heap_first_block;
 static struct nova_heap_block *heap_last_block;
 static uint8_t heap_ready;
+static uint8_t heap_guard_pages_ready;
+
+_Static_assert((NOVA_HEAP_BASE & (NOVA_PAGE_SIZE - 1u)) == 0u,
+               "Heap base must be page aligned");
+_Static_assert((NOVA_HEAP_CAPACITY & (NOVA_PAGE_SIZE - 1u)) == 0u,
+               "Heap capacity must be page aligned");
+_Static_assert(NOVA_HEAP_GUARD_LOW_ADDRESS + NOVA_PAGE_SIZE == NOVA_HEAP_BASE,
+               "Low heap guard must immediately precede the heap");
+_Static_assert(NOVA_HEAP_GUARD_HIGH_ADDRESS ==
+                   NOVA_HEAP_BASE + NOVA_HEAP_CAPACITY,
+               "High heap guard must immediately follow the heap");
 
 static uint64_t irq_save(void) {
     uint64_t flags;
@@ -56,7 +67,9 @@ static void release_mapped_pages(uint64_t virtual_start, uint64_t mapped_pages) 
 }
 
 static int heap_expand(uint64_t required_payload) {
-    if (required_payload > UINT64_MAX - sizeof(struct nova_heap_block)) return 0;
+    if (!heap_guard_pages_ready ||
+        required_payload > UINT64_MAX - sizeof(struct nova_heap_block))
+        return 0;
     const uint64_t required = required_payload + sizeof(struct nova_heap_block);
     if (heap_committed_bytes > NOVA_HEAP_CAPACITY ||
         required > NOVA_HEAP_CAPACITY - heap_committed_bytes)
@@ -68,6 +81,9 @@ static int heap_expand(uint64_t required_payload) {
         return 0;
     const uint64_t added_bytes = pages * page_size;
     const uint64_t virtual_start = NOVA_HEAP_BASE + heap_committed_bytes;
+    if (virtual_start >= NOVA_HEAP_GUARD_HIGH_ADDRESS ||
+        added_bytes > NOVA_HEAP_GUARD_HIGH_ADDRESS - virtual_start)
+        return 0;
 
     uint64_t mapped_pages = 0;
     while (mapped_pages < pages) {
@@ -158,11 +174,19 @@ int nova_heap_init(uint64_t hhdm_offset) {
     nova_vmm_get_stats(&vmm_stats);
     if (!vmm_stats.ready) return 0;
 
+    /* Keep one unmapped page immediately below and above the heap arena. */
+    if (!nova_vmm_guard_reserve(NOVA_HEAP_GUARD_LOW_ADDRESS)) return 0;
+    if (!nova_vmm_guard_reserve(NOVA_HEAP_GUARD_HIGH_ADDRESS)) {
+        (void)nova_vmm_guard_release(NOVA_HEAP_GUARD_LOW_ADDRESS);
+        return 0;
+    }
+
     heap_hhdm_offset = hhdm_offset;
     heap_committed_bytes = 0;
     heap_allocated_blocks = 0;
     heap_first_block = NULL;
     heap_last_block = NULL;
+    heap_guard_pages_ready = 1u;
     heap_ready = 1;
     return 1;
 }
@@ -250,10 +274,13 @@ void nova_heap_get_stats(struct nova_heap_stats *stats) {
     if (stats == NULL) return;
     stats->capacity_bytes = NOVA_HEAP_CAPACITY;
     stats->committed_bytes = heap_committed_bytes;
+    stats->low_guard_address = NOVA_HEAP_GUARD_LOW_ADDRESS;
+    stats->high_guard_address = NOVA_HEAP_GUARD_HIGH_ADDRESS;
     stats->allocated_blocks = heap_allocated_blocks;
     stats->free_blocks = 0;
     stats->free_bytes = 0;
     stats->ready = heap_ready;
+    stats->guard_pages_ready = heap_guard_pages_ready;
 
     if (!heap_ready) return;
     const uint64_t maximum_blocks =
