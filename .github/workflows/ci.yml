@@ -43,6 +43,7 @@ jobs:
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
              grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \
              grep -q "Exception stacks: dynamic guarded IST1/IST2/IST3 installed and read-back verified" build/qemu-serial.log && \
+             grep -q "Kernel execution stack: switched to guarded runtime stack; active RSP verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
              grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
@@ -267,6 +268,57 @@ jobs:
             cat build-kstackguardhighfault/qemu-kstackguardhighfault.log
             exit 1
           fi
+      - name: Build lower guarded runtime-stack fault ISO
+        run: make runtimeguardlowfault-test-iso
+
+      - name: Verify lower guarded runtime-stack fault diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-runtimeguardlowfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-runtimeguardlowfault/qemu-runtimeguardlowfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "Kernel execution stack: switched to guarded runtime stack; active RSP verified." build-runtimeguardlowfault/qemu-runtimeguardlowfault.log && \
+             grep -Fq "NOVA RUNTIME STACK GUARD TEST: provoking supervisor write at the active execution stack lower guard." build-runtimeguardlowfault/qemu-runtimeguardlowfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-runtimeguardlowfault/qemu-runtimeguardlowfault.log && \
+             grep -Fq "Page-fault address (CR2): 0xfffffe0000036000" build-runtimeguardlowfault/qemu-runtimeguardlowfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-runtimeguardlowfault/qemu-runtimeguardlowfault.log; then
+            echo "NOVA OS lower active-runtime-stack guard fault test passed."
+          else
+            echo "Lower runtime-stack guard fault test failed (QEMU exit: $qemu_status)."
+            cat build-runtimeguardlowfault/qemu-runtimeguardlowfault.log
+            exit 1
+          fi
+
+      - name: Build upper guarded runtime-stack fault ISO
+        run: make runtimeguardhighfault-test-iso
+
+      - name: Verify upper guarded runtime-stack fault diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-runtimeguardhighfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-runtimeguardhighfault/qemu-runtimeguardhighfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "Kernel execution stack: switched to guarded runtime stack; active RSP verified." build-runtimeguardhighfault/qemu-runtimeguardhighfault.log && \
+             grep -Fq "NOVA RUNTIME STACK GUARD TEST: provoking supervisor write at the active execution stack upper guard." build-runtimeguardhighfault/qemu-runtimeguardhighfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-runtimeguardhighfault/qemu-runtimeguardhighfault.log && \
+             grep -Fq "Page-fault address (CR2): 0xfffffe000003f000" build-runtimeguardhighfault/qemu-runtimeguardhighfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-runtimeguardhighfault/qemu-runtimeguardhighfault.log; then
+            echo "NOVA OS upper active-runtime-stack guard fault test passed."
+          else
+            echo "Upper runtime-stack guard fault test failed (QEMU exit: $qemu_status)."
+            cat build-runtimeguardhighfault/qemu-runtimeguardhighfault.log
+            exit 1
+          fi
       - name: Upload kernel, ISO and serial log
         if: always()
         uses: actions/upload-artifact@v4
@@ -278,6 +330,12 @@ jobs:
             build/qemu-serial.log
             build/keyboard-serial.log
             build/nmi-serial.log
+            build-runtimeguardlowfault/kernel.elf
+            build-runtimeguardlowfault/novaos.iso
+            build-runtimeguardlowfault/qemu-runtimeguardlowfault.log
+            build-runtimeguardhighfault/kernel.elf
+            build-runtimeguardhighfault/novaos.iso
+            build-runtimeguardhighfault/qemu-runtimeguardhighfault.log
             build-pagefault/kernel.elf
             build-pagefault/novaos.iso
             build-pagefault/qemu-pagefault.log
