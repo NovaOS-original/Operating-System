@@ -729,6 +729,10 @@ void kernel_main(void) {
                     const int sibling_flags_ok =
                         (effective_flags & NOVA_VMM_WRITE) != 0u &&
                         (effective_flags & NOVA_VMM_EXECUTE) == 0u;
+                    const int first_value_ok =
+                        *mapped == 0x4e4f5641564d4d31ull;
+                    const int sibling_value_ok =
+                        *sibling_mapped == 0x4e4f5641564d4d32ull;
                     struct nova_vmm_stats vmm_after_map;
                     nova_vmm_get_stats(&vmm_after_map);
 
@@ -767,8 +771,7 @@ void kernel_main(void) {
                     vmm_probe_ok =
                         first_translation_ok && first_flags_ok &&
                         sibling_translation_ok && sibling_flags_ok &&
-                        *mapped == 0x4e4f5641564d4d31ull &&
-                        *sibling_mapped == 0x4e4f5641564d4d32ull &&
+                        first_value_ok && sibling_value_ok &&
                         first_unmap_ok && first_absent && sibling_still_present &&
                         sibling_unmap_ok && both_absent &&
                         test_page_released && sibling_page_released;
