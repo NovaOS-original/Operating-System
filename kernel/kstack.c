@@ -282,12 +282,23 @@ int nova_kstack_free(struct nova_kernel_stack *stack) {
         const uint64_t virtual_address =
             record->bottom + (uint64_t)unmapped_pages * NOVA_KSTACK_PAGE_SIZE;
         uint64_t removed_physical = 0;
-        if (!nova_vmm_unmap(virtual_address, &removed_physical) ||
-            removed_physical != record->physical_pages[unmapped_pages]) {
+        const int unmapped =
+            nova_vmm_unmap(virtual_address, &removed_physical);
+        if (!unmapped) {
             if (!restore_unmapped_pages(record, unmapped_pages)) {
                 record->state = NOVA_KSTACK_RECORD_QUARANTINED;
                 stack->ready = 0u;
             }
+            irq_restore(saved_flags);
+            return 0;
+        }
+        if (removed_physical != record->physical_pages[unmapped_pages]) {
+            /*
+             * The actual removed frame is not the one owned by this handle.
+             * Do not attempt to reconstruct ownership or recycle this slot.
+             */
+            record->state = NOVA_KSTACK_RECORD_QUARANTINED;
+            stack->ready = 0u;
             irq_restore(saved_flags);
             return 0;
         }
@@ -296,9 +307,12 @@ int nova_kstack_free(struct nova_kernel_stack *stack) {
 
     if (!nova_vmm_guard_release(record->high_guard)) {
         /* A failed release may mean the reservation was already absent. */
-        (void)nova_vmm_guard_reserve(record->high_guard);
-        (void)nova_vmm_guard_reserve(record->low_guard);
-        if (!restore_unmapped_pages(record, unmapped_pages)) {
+        const int high_restored = nova_vmm_guard_reserve(record->high_guard);
+        const int low_restored = nova_vmm_guard_reserve(record->low_guard);
+        const int pages_restored =
+            high_restored && low_restored &&
+            restore_unmapped_pages(record, unmapped_pages);
+        if (!pages_restored) {
             record->state = NOVA_KSTACK_RECORD_QUARANTINED;
             stack->ready = 0u;
         }
@@ -309,9 +323,11 @@ int nova_kstack_free(struct nova_kernel_stack *stack) {
     if (!nova_vmm_guard_release(record->low_guard)) {
         const int high_restored =
             nova_vmm_guard_reserve(record->high_guard);
-        (void)nova_vmm_guard_reserve(record->low_guard);
+        const int low_restored =
+            nova_vmm_guard_reserve(record->low_guard);
         const int pages_restored =
-            high_restored && restore_unmapped_pages(record, unmapped_pages);
+            high_restored && low_restored &&
+            restore_unmapped_pages(record, unmapped_pages);
         if (!pages_restored) {
             record->state = NOVA_KSTACK_RECORD_QUARANTINED;
             stack->ready = 0u;
