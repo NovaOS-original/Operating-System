@@ -27,3 +27,14 @@ Only x86_64 is implemented. The APIC timer is local to the current processor. On
 ## Release discipline
 
 Do not begin Oracle VirtualBox acceptance testing until every required item in `docs/RELEASE-GATE.md` has implementation and passing test evidence. The latest QEMU CI artifacts include the standard kernel/ISO, keyboard serial log, page-fault test ISO/log and double-fault test ISO/log.
+
+
+## M3 — VMM-owned page-table reclamation
+
+The active x86_64 VMM now tracks the physical pages it allocates for intermediate page-table levels. On unmap, it walks back up the affected four-level path and reclaims only tables that are fully empty and present in the VMM ownership registry. It verifies the parent entry still points to the exact table page, detaches that entry, executes a memory fence and invalidates the virtual address after detachment before returning the frame to PMM. If PMM refuses a release, the parent entry is restored and the virtual address is invalidated again.
+
+Page-table pages inherited from Limine or otherwise not present in the VMM registry are never freed by this path. A bounded registry prevents untracked allocation: once its capacity is reached, new page-table allocations fail safely and return the candidate frame to PMM.
+
+The QEMU boot probe maps two adjacent pages through the same branch. It verifies that unmapping the first page leaves the shared page-table levels intact, the sibling remains accessible, and unmapping the final sibling reclaims the empty VMM-owned levels. The CI boot check requires the explicit reclamation marker. The `vmm` terminal diagnostics report current VMM-owned and cumulatively reclaimed page-table page counts.
+
+This is a single-address-space, single-CPU implementation. It does not yet provide multi-address-space lifecycle management, SMP shootdowns/locking, user-process address-space isolation, guard pages or a complete page-table audit.
