@@ -13,6 +13,8 @@ struct nova_vmm_stats {
     uint64_t root_physical;
     uint64_t map_operations;
     uint64_t unmap_operations;
+    uint64_t owned_page_table_pages;
+    uint64_t reclaimed_page_table_pages;
     uint8_t ready;
     uint8_t nx_enabled;
     uint8_t write_protect_enabled;
