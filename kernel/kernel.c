@@ -1188,6 +1188,7 @@ void kernel_main(void) {
                     NOVA_HEAP_GUARD_LOW_ADDRESS &&
                 initial_heap_stats.high_guard_address ==
                     NOVA_HEAP_GUARD_HIGH_ADDRESS &&
+                !low_guard_map_succeeded && !high_guard_map_succeeded &&
                 low_guard_unmapped && high_guard_unmapped &&
                 both_guards_still_unmapped &&
                 duplicate_low_guard_rejected &&
