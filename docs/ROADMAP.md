@@ -19,7 +19,7 @@
 - [x] QEMU page-fault injection test for the IST3 diagnostic path
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
-- [ ] Dedicated double-fault injection test
+- [x] QEMU double-fault escalation test: non-present #PF gate, #PF→#NP escalation, and #DF captured on IST1
 - [x] First IOAPIC device interrupt: PS/2 keyboard IRQ1 routed to vector 0x41 with local APIC EOI and QMP input verification
 - [ ] Additional device IRQ routing, interrupt-source override cases and SMP interrupt setup
 
