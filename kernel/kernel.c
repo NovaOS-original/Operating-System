@@ -957,13 +957,15 @@ void kernel_main(void) {
     console_write(vmm_guard_probe_ok ? "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released.\n" : "Virtual-memory mapper: guard reservation verification failed or unavailable.\n");
 #if defined(NOVA_TEST_GUARD_FAULT)
     const uint64_t guard_fault_address = 0x0000500000000000ull;
+    uint64_t guard_fault_unexpected_physical = 0;
     void *guard_fault_page = nova_pmm_alloc_page();
     uint64_t guard_fault_physical = guard_fault_page != NULL ?
         (uint64_t)(uintptr_t)guard_fault_page - hhdm->offset : UINT64_MAX;
     if (!vmm_guard_probe_ok || guard_fault_page == NULL ||
         !nova_vmm_guard_reserve(guard_fault_address) ||
         nova_vmm_map(guard_fault_address, guard_fault_physical, NOVA_VMM_WRITE) ||
-        nova_vmm_translate(guard_fault_address, &unexpected_physical, NULL)) {
+        nova_vmm_translate(guard_fault_address,
+                           &guard_fault_unexpected_physical, NULL)) {
         console_write("NOVA TEST ERROR: guard-page fault injection precondition failed.\n");
         stop_machine();
     }
