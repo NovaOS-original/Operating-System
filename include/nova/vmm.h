@@ -15,6 +15,15 @@
 #define NOVA_VMM_USER_LIMIT UINT64_C(0x0000708000000000)
 #define NOVA_VMM_USER_PML4_INDEX 224u
 
+#define NOVA_VMM_ADDRESS_SPACE_CAPACITY 8u
+
+struct nova_vmm_address_space {
+    uint64_t root_physical;
+    uint64_t generation;
+    uint32_t slot;
+    uint8_t ready;
+};
+
 struct nova_vmm_stats {
     uint64_t root_physical;
     uint64_t map_operations;
@@ -42,6 +51,19 @@ int nova_vmm_validate_user_mapping(uint64_t virtual_address, uint64_t flags);
 int nova_vmm_validate_kernel_mapping(uint64_t virtual_address, uint64_t flags);
 
 int nova_vmm_init(uint64_t hhdm_offset);
+/* Clone the current kernel root, keeping the reserved user PML4 slot empty. */
+int nova_vmm_address_space_create(struct nova_vmm_address_space *space);
+/* Translate through a registered clone without making it the active CR3. */
+int nova_vmm_address_space_translate(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t *physical_address, uint64_t *effective_flags);
+/* Switch to a clone or restore the original kernel root. Single-CPU only. */
+int nova_vmm_address_space_activate(
+    const struct nova_vmm_address_space *space);
+int nova_vmm_address_space_activate_kernel(void);
+/* Release an inactive empty clone. The reserved user PML4 slot must be empty. */
+int nova_vmm_address_space_destroy(struct nova_vmm_address_space *space);
+
 int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags);
 int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address);
 int nova_vmm_protect(uint64_t virtual_address, uint64_t flags);
