@@ -49,7 +49,8 @@
 - [x] IOAPIC GSI-range and overlap validation
 - [x] Every available IOAPIC redirection entry set to masked state, preserving its other route fields
 - [x] PIT-calibrated periodic local APIC timer and dedicated vector 0x40 handler with local APIC EOI
-- [ ] Program validated ISA interrupt-source overrides and select interrupt destinations
+- [x] Resolve PS/2 ISA IRQ1 through its MADT override (or default GSI) and target the current local APIC
+- [ ] Generalize interrupt-source override coverage, destination policy and routing beyond the first keyboard IRQ
 - [ ] Enable and test selected IOAPIC device routes with controlled EOI handling
 - [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
 - [ ] ACPI namespace/AML interpreter and power-management interfaces
