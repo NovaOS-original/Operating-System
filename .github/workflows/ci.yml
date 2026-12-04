@@ -1,4 +1,4 @@
-name: NOVA OS APIC timer interrupt foundation build and QEMU smoke test
+name: NOVA OS keyboard IRQ, APIC timer and device interrupt foundation build and QEMU tests
 
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
             -machine q35 -m 512M -cdrom build/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build/qemu-serial.log || status=$?
-          if grep -q "NOVA OS 1.3-dev" build/qemu-serial.log && \
+          if grep -q "NOVA OS 1.4-dev" build/qemu-serial.log && \
              grep -q "GDT/TSS: loaded (CS=0x08, TR=0x18); DF/NMI/PF IST stacks ready" build/qemu-serial.log && \
              grep -q "100 Hz PIT timer verified" build/qemu-serial.log && \
              grep -q "Physical page allocator: zero-page, release, reuse and double-free rejection verified" build/qemu-serial.log && \
@@ -38,8 +38,9 @@ jobs:
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
-             grep -q "Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes" build/qemu-serial.log && \
-             grep -q "IOAPIC: all available redirection entries masked; no device IRQs enabled" build/qemu-serial.log && \
+             grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
+             grep -q "IOAPIC: all redirection entries initialized masked before device routing" build/qemu-serial.log && \
+             grep -q "PS/2 keyboard: IRQ1 routed through IOAPIC GSI" build/qemu-serial.log && \
              grep -q "Local APIC timer: 100 Hz periodic; two ticks verified" build/qemu-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-serial.log; then
             echo "NOVA OS local APIC MMIO, GDT/TSS/IST and kernel boot markers found."
@@ -48,6 +49,28 @@ jobs:
             cat build/qemu-serial.log
             exit 1
           fi
+
+
+      - name: QEMU PS/2 keyboard interrupt end-to-end test
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f build/keyboard-qmp.sock build/keyboard-serial.log
+          qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build/novaos.iso -boot d \
+            -display none -serial file:build/keyboard-serial.log -monitor none \
+            -qmp unix:build/keyboard-qmp.sock,server=on,wait=off \
+            -no-reboot -no-shutdown &
+          qemu_pid=$!
+          cleanup() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          python3 tests/qemu_keyboard_test.py \
+            --qmp build/keyboard-qmp.sock \
+            --log build/keyboard-serial.log \
+            --timeout 20
 
       - name: Build page-fault injection ISO
         run: make pagefault-test-iso
@@ -74,11 +97,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: novaos-v1.3-x86_64
+          name: novaos-v1.4-x86_64
           path: |
             build/kernel.elf
             build/novaos.iso
             build/qemu-serial.log
+            build/keyboard-serial.log
             build-pagefault/kernel.elf
             build-pagefault/novaos.iso
             build-pagefault/qemu-pagefault.log

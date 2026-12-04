@@ -21,7 +21,10 @@ enum nova_ioapic_status {
     NOVA_IOAPIC_ID_MISMATCH = 11,
     NOVA_IOAPIC_BAD_VERSION = 12,
     NOVA_IOAPIC_GSI_OVERLAP = 13,
-    NOVA_IOAPIC_MASK_VERIFY_FAILED = 14
+    NOVA_IOAPIC_MASK_VERIFY_FAILED = 14,
+    NOVA_IOAPIC_ROUTE_INVALID = 15,
+    NOVA_IOAPIC_GSI_NOT_FOUND = 16,
+    NOVA_IOAPIC_ROUTE_VERIFY_FAILED = 17
 };
 
 struct nova_ioapic_controller_summary {
@@ -30,6 +33,8 @@ struct nova_ioapic_controller_summary {
     uint32_t gsi_base;
     uint16_t redirection_entries;
     uint16_t masked_entries;
+    uint16_t configured_routes;
+    uint16_t unmasked_routes;
     uint8_t id;
     uint8_t version;
 };
@@ -38,12 +43,13 @@ struct nova_ioapic_summary {
     struct nova_ioapic_controller_summary controllers[NOVA_IOAPIC_MAX_CONTROLLERS];
     uint32_t total_redirection_entries;
     uint32_t total_masked_entries;
+    uint32_t configured_routes;
+    uint32_t unmasked_routes;
     uint8_t controller_count;
     uint8_t ready;
     uint8_t status;
 };
 
-/* Host-tested pure checks for ACPI data and IOAPIC register encodings. */
 int nova_ioapic_validate_version(uint32_t version, uint16_t *entry_count);
 int nova_ioapic_validate_gsi_range(uint32_t gsi_base, uint16_t entry_count);
 int nova_ioapic_ranges_overlap(uint32_t first_base, uint16_t first_count,
@@ -54,8 +60,16 @@ uint32_t nova_ioapic_mask_low_word(uint32_t current_low);
 int nova_ioapic_decode_isa_override(uint8_t bus, uint8_t source_irq,
                                     uint16_t flags, uint8_t *active_low,
                                     uint8_t *level_trigger);
+int nova_ioapic_encode_route(uint8_t vector, uint8_t destination_apic_id,
+                             uint8_t active_low, uint8_t level_trigger,
+                             uint32_t old_low, uint32_t *new_low,
+                             uint32_t *new_high);
 
 int nova_ioapic_init(const struct nova_acpi_summary *acpi);
+int nova_ioapic_route_gsi(uint32_t gsi, uint8_t vector,
+                          uint8_t destination_apic_id,
+                          uint8_t active_low, uint8_t level_trigger);
+int nova_ioapic_set_gsi_mask(uint32_t gsi, uint8_t masked);
 void nova_ioapic_get_summary(struct nova_ioapic_summary *summary);
 
 #endif

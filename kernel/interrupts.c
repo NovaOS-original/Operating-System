@@ -4,6 +4,7 @@
 #include "nova/gdt.h"
 #include "nova/serial.h"
 #include "nova/lapic.h"
+#include "nova/keyboard.h"
 
 #define IDT_ENTRIES 256u
 #define PIT_INPUT_HZ 1193182u
@@ -39,6 +40,7 @@ static volatile uint64_t timer_ticks;
 static volatile uint64_t apic_timer_tick_count;
 extern void *nova_isr_stub_table[48];
 extern void isr64(void);
+extern void isr65(void);
 extern void isr255(void);
 
 static inline void outb(uint16_t port, uint8_t value) {
@@ -147,6 +149,12 @@ void nova_interrupt_dispatch(struct interrupt_frame *frame) {
     /* APIC spurious vector: do not send an EOI. */
     if (frame->vector == 255u) return;
 
+    if (frame->vector == 65u) {
+        nova_keyboard_irq_handler();
+        nova_lapic_eoi();
+        return;
+    }
+
     if (frame->vector == 64u) {
         ++apic_timer_tick_count;
         nova_lapic_eoi();
@@ -185,6 +193,7 @@ void nova_interrupt_init(void) {
                  code_selector, ist);
     }
     set_gate(64u, (uintptr_t)isr64, code_selector, 0u);
+    set_gate(65u, (uintptr_t)isr65, code_selector, 0u);
 
     const struct idt_pointer idtr = {
         .limit = (uint16_t)(sizeof(idt) - 1u),

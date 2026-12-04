@@ -19,6 +19,8 @@ struct ioapic_runtime {
     volatile uint32_t *regsel;
     volatile uint32_t *window;
     struct nova_ioapic_controller_summary report;
+    uint8_t route_configured[120];
+    uint8_t route_unmasked[120];
 };
 
 static struct ioapic_runtime ioapics[NOVA_IOAPIC_MAX_CONTROLLERS];
@@ -107,6 +109,18 @@ static int validate_isa_overrides(const struct nova_acpi_summary *acpi) {
         (void)level_trigger;
     }
     return 1;
+}
+
+static struct ioapic_runtime *find_controller_for_gsi(uint32_t gsi,
+                                                       uint16_t *index) {
+    if (!ioapic_summary.ready || index == NULL) return NULL;
+    for (uint8_t i = 0; i < ioapic_summary.controller_count; ++i) {
+        struct ioapic_runtime *runtime = &ioapics[i];
+        if (nova_ioapic_gsi_to_index(runtime->report.gsi_base,
+                runtime->report.redirection_entries, gsi, index))
+            return runtime;
+    }
+    return NULL;
 }
 
 int nova_ioapic_init(const struct nova_acpi_summary *acpi) {
@@ -216,9 +230,6 @@ int nova_ioapic_init(const struct nova_acpi_summary *acpi) {
                 (uint8_t)(IOAPIC_REG_REDIR + (uint32_t)pin * 2u);
             const uint8_t high_register = (uint8_t)(low_register + 1u);
 
-            /* Keep the existing route fields intact, but mask delivery.
-               Hold IF clear across both selector/window register pairs so
-               no future local writer can interleave a redirection update. */
             const uint64_t saved_flags = irq_save();
             const uint32_t old_low = ioapic_read(runtime, low_register);
             const uint32_t old_high = ioapic_read(runtime, high_register);
@@ -242,6 +253,118 @@ int nova_ioapic_init(const struct nova_acpi_summary *acpi) {
 
     ioapic_summary.ready = 1u;
     ioapic_summary.status = NOVA_IOAPIC_READY;
+    return 1;
+}
+
+int nova_ioapic_route_gsi(uint32_t gsi, uint8_t vector,
+                          uint8_t destination_apic_id,
+                          uint8_t active_low, uint8_t level_trigger) {
+    uint16_t index = 0;
+    struct ioapic_runtime *runtime = find_controller_for_gsi(gsi, &index);
+    if (runtime == NULL) {
+        ioapic_summary.status = NOVA_IOAPIC_GSI_NOT_FOUND;
+        return 0;
+    }
+
+    const uint8_t low_register =
+        (uint8_t)(IOAPIC_REG_REDIR + (uint32_t)index * 2u);
+    const uint8_t high_register = (uint8_t)(low_register + 1u);
+    const uint64_t flags = irq_save();
+    const uint32_t old_low = ioapic_read(runtime, low_register);
+    uint32_t new_low = 0, new_high = 0;
+    if (!nova_ioapic_encode_route(vector, destination_apic_id,
+            active_low, level_trigger, old_low, &new_low, &new_high)) {
+        irq_restore(flags);
+        ioapic_summary.status = NOVA_IOAPIC_ROUTE_INVALID;
+        return 0;
+    }
+
+    /* Mask first, then set destination, then write the final masked route. */
+    ioapic_write(runtime, low_register,
+                 nova_ioapic_mask_low_word(old_low));
+    ioapic_write(runtime, high_register, new_high);
+    ioapic_write(runtime, low_register, new_low);
+
+    const uint32_t verify_low = ioapic_read(runtime, low_register);
+    const uint32_t verify_high = ioapic_read(runtime, high_register);
+    irq_restore(flags);
+    if ((verify_low & 0x0000ffffu) != (new_low & 0x0000ffffu) ||
+        (verify_low & IOAPIC_REDIR_MASKED) == 0u ||
+        verify_high != new_high) {
+        ioapic_summary.status = NOVA_IOAPIC_ROUTE_VERIFY_FAILED;
+        return 0;
+    }
+    if (runtime->route_unmasked[index] != 0u) {
+        runtime->route_unmasked[index] = 0u;
+        if (runtime->report.masked_entries < runtime->report.redirection_entries)
+            ++runtime->report.masked_entries;
+        if (ioapic_summary.total_masked_entries <
+            ioapic_summary.total_redirection_entries)
+            ++ioapic_summary.total_masked_entries;
+        if (ioapic_summary.unmasked_routes > 0u)
+            --ioapic_summary.unmasked_routes;
+    }
+    if (runtime->route_configured[index] == 0u) {
+        runtime->route_configured[index] = 1u;
+        ++runtime->report.configured_routes;
+        ++ioapic_summary.configured_routes;
+    }
+    ioapic_summary.controllers[(size_t)(runtime - ioapics)] = runtime->report;
+    return 1;
+}
+
+int nova_ioapic_set_gsi_mask(uint32_t gsi, uint8_t masked) {
+    if (masked > 1u) {
+        ioapic_summary.status = NOVA_IOAPIC_ROUTE_INVALID;
+        return 0;
+    }
+    uint16_t index = 0;
+    struct ioapic_runtime *runtime = find_controller_for_gsi(gsi, &index);
+    if (runtime == NULL) {
+        ioapic_summary.status = NOVA_IOAPIC_GSI_NOT_FOUND;
+        return 0;
+    }
+
+    const uint8_t low_register =
+        (uint8_t)(IOAPIC_REG_REDIR + (uint32_t)index * 2u);
+    const uint64_t flags = irq_save();
+    if (runtime->route_configured[index] == 0u) {
+        irq_restore(flags);
+        ioapic_summary.status = NOVA_IOAPIC_ROUTE_INVALID;
+        return 0;
+    }
+    uint32_t low = ioapic_read(runtime, low_register);
+    if (masked) low |= IOAPIC_REDIR_MASKED;
+    else low &= ~IOAPIC_REDIR_MASKED;
+    ioapic_write(runtime, low_register, low);
+    const uint32_t verify = ioapic_read(runtime, low_register);
+    irq_restore(flags);
+
+    if (((verify & IOAPIC_REDIR_MASKED) != 0u) != (masked != 0u)) {
+        ioapic_summary.status = NOVA_IOAPIC_ROUTE_VERIFY_FAILED;
+        return 0;
+    }
+    const uint8_t was_unmasked = runtime->route_unmasked[index];
+    const uint8_t is_unmasked = (uint8_t)(masked == 0u);
+    if (was_unmasked != is_unmasked) {
+        runtime->route_unmasked[index] = is_unmasked;
+        if (is_unmasked) {
+            if (runtime->report.masked_entries > 0u)
+                --runtime->report.masked_entries;
+            if (ioapic_summary.total_masked_entries > 0u)
+                --ioapic_summary.total_masked_entries;
+            ++ioapic_summary.unmasked_routes;
+        } else {
+            if (runtime->report.masked_entries < runtime->report.redirection_entries)
+                ++runtime->report.masked_entries;
+            if (ioapic_summary.total_masked_entries <
+                ioapic_summary.total_redirection_entries)
+                ++ioapic_summary.total_masked_entries;
+            if (ioapic_summary.unmasked_routes > 0u)
+                --ioapic_summary.unmasked_routes;
+        }
+        ioapic_summary.controllers[(size_t)(runtime - ioapics)] = runtime->report;
+    }
     return 1;
 }
 

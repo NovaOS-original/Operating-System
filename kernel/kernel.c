@@ -314,7 +314,7 @@ static void print_lapic_summary(void) {
         print_unsigned(summary.timer_status);
         console_putc(')');
     }
-    console_write("; IOAPIC routes are masked.\n");
+    console_write("; IOAPIC routing status is available with the ioapic command.\n");
 }
 
 static void print_ioapic_summary(void) {
@@ -332,7 +332,11 @@ static void print_ioapic_summary(void) {
     print_unsigned(summary.total_redirection_entries);
     console_write(" redirection entries; ");
     print_unsigned(summary.total_masked_entries);
-    console_write(" masked; no device IRQs enabled.\n");
+    console_write(" redirection entries masked; routes configured ");
+    print_unsigned(summary.configured_routes);
+    console_write("; routes unmasked ");
+    print_unsigned(summary.unmasked_routes);
+    console_write(".\n");
     for (uint8_t i = 0; i < summary.controller_count; ++i) {
         const struct nova_ioapic_controller_summary *controller =
             &summary.controllers[i];
@@ -350,6 +354,58 @@ static void print_ioapic_summary(void) {
         print_unsigned(controller->masked_entries);
         console_write("\n");
     }
+}
+
+static int resolve_isa_irq(const struct nova_acpi_summary *acpi,
+                          uint8_t source_irq, uint32_t *gsi,
+                          uint8_t *active_low, uint8_t *level_trigger) {
+    if (acpi == NULL || gsi == NULL || active_low == NULL ||
+        level_trigger == NULL || !acpi->ready || source_irq >= 16u ||
+        acpi->irq_overrides_stored != acpi->interrupt_source_override_count)
+        return 0;
+
+    *gsi = source_irq;
+    *active_low = 0u;
+    *level_trigger = 0u;
+    uint8_t found = 0u;
+    for (uint8_t i = 0; i < acpi->irq_overrides_stored; ++i) {
+        const struct nova_acpi_irq_override_record *override =
+            &acpi->irq_overrides[i];
+        if (override->bus != 0u || override->source_irq != source_irq)
+            continue;
+        if (found) return 0;
+        if (!nova_ioapic_decode_isa_override(override->bus,
+                override->source_irq, override->flags,
+                active_low, level_trigger))
+            return 0;
+        *gsi = override->gsi;
+        found = 1u;
+    }
+    return 1;
+}
+
+static void print_keyboard_summary(void) {
+    struct nova_keyboard_stats stats;
+    nova_keyboard_get_stats(&stats);
+    console_write("PS/2 keyboard: controller ");
+    console_write(stats.controller_ready ? "ready" : "not ready");
+    console_write("; IRQ1 ");
+    console_write(stats.irq_enabled ? "enabled" : "not enabled (polling fallback)");
+    console_write("; IRQs received ");
+    print_unsigned(stats.irq_count);
+    console_write("; queue overflows ");
+    print_unsigned(stats.queue_overflows);
+    console_write("; spurious IRQs ");
+    print_unsigned(stats.spurious_irqs);
+    console_write("; IRQ setup stage ");
+    print_unsigned(stats.irq_setup_stage);
+    console_write("; 8042 command byte before/write/readback ");
+    print_hex_byte(stats.irq_config_before);
+    console_putc('/');
+    print_hex_byte(stats.irq_config_written);
+    console_putc('/');
+    print_hex_byte(stats.irq_config_after);
+    console_write(".\n");
 }
 
 static void print_cpu(void) {
@@ -406,6 +462,8 @@ static void print_help(void) {
     console_write("  acpi             Validated ACPI firmware tables and MADT summary\n");
     console_write("  pci              PCI device discovery report\n");
     console_write("  lapic            Local APIC status and routing state\n");
+    console_write("  ioapic           IOAPIC controller and enabled-route status\n");
+    console_write("  keyboard         PS/2 keyboard controller and IRQ statistics\n");
     console_write("  vm               Virtual-machine capability report\n");
     console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
@@ -481,7 +539,7 @@ static void execute_command(char *line) {
 
     if (text_equal(command, "HELP")) print_help();
     else if (text_equal(command, "ABOUT") || text_equal(command, "VERSION")) {
-        console_write("NOVA OS 1.3-dev - APIC timer foundation\n");
+        console_write("NOVA OS 1.4-dev - PS/2 keyboard IRQ foundation\n");
         console_write("Built as a research OS; not a finished general-purpose desktop OS.\n");
     } else if (text_equal(command, "CPU")) print_cpu();
     else if (text_equal(command, "MEMORY")) { print_memory_summary(); print_pmm_summary(); }
@@ -492,6 +550,7 @@ static void execute_command(char *line) {
     else if (text_equal(command, "PCI")) print_pci_summary();
     else if (text_equal(command, "LAPIC")) print_lapic_summary();
     else if (text_equal(command, "IOAPIC")) print_ioapic_summary();
+    else if (text_equal(command, "KEYBOARD")) print_keyboard_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -608,7 +667,7 @@ void kernel_main(void) {
             }
         }
     }
-    console_write("\nNOVA OS 1.3-dev\n");
+    console_write("\nNOVA OS 1.4-dev\n");
     console_write("64-bit kernel foundation loaded through Limine.\n");
     console_write("CPU: "); console_write(cpu_info.brand); console_write("\n");
     console_write(nova_gfx_ready() ? "Framebuffer console: ready.\n" : "Framebuffer console: unavailable; using serial.\n");
@@ -660,7 +719,7 @@ void kernel_main(void) {
                                           acpi_lapic.local_apic_physical_address);
     }
     if (lapic_ready) {
-        console_write("Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\n");
+        console_write("Local APIC: xAPIC MMIO enabled; local vector and EOI path ready.\n");
     } else {
         struct nova_lapic_summary lapic_report;
         nova_lapic_get_summary(&lapic_report);
@@ -678,7 +737,7 @@ void kernel_main(void) {
     if (ioapic_ready) {
         struct nova_ioapic_summary ioapic_report;
         nova_ioapic_get_summary(&ioapic_report);
-        console_write("IOAPIC: all available redirection entries masked; no device IRQs enabled.\n");
+        console_write("IOAPIC: all redirection entries initialized masked before device routing.\n");
     } else {
         struct nova_ioapic_summary ioapic_report;
         nova_ioapic_get_summary(&ioapic_report);
@@ -708,6 +767,72 @@ void kernel_main(void) {
         console_write("Local APIC timer: unavailable; failure stage ");
         print_unsigned(timer_report.timer_status);
         console_write("; PIT remains active.\n");
+    }
+
+    int keyboard_prepared = nova_keyboard_prepare();
+    int keyboard_irq_ready = 0;
+    int keyboard_override_ready = 0;
+    int keyboard_route_ready = 0;
+    int keyboard_route_unmasked = 0;
+    int keyboard_controller_irq_ready = 0;
+    uint32_t keyboard_gsi = 1u;
+    uint8_t keyboard_active_low = 0u;
+    uint8_t keyboard_level_trigger = 0u;
+    struct nova_acpi_summary keyboard_acpi;
+    nova_acpi_get_summary(&keyboard_acpi);
+    struct nova_lapic_summary keyboard_lapic;
+    nova_lapic_get_summary(&keyboard_lapic);
+
+    if (keyboard_prepared && ioapic_ready && keyboard_lapic.enabled) {
+        keyboard_override_ready = resolve_isa_irq(&keyboard_acpi, 1u,
+            &keyboard_gsi, &keyboard_active_low, &keyboard_level_trigger);
+        if (keyboard_override_ready) {
+            keyboard_route_ready = nova_ioapic_route_gsi(keyboard_gsi, 0x41u,
+                (uint8_t)keyboard_lapic.apic_id,
+                keyboard_active_low, keyboard_level_trigger);
+            if (keyboard_route_ready) {
+                /* Keep the IOAPIC route masked while the controller command
+                   byte is written and read back. The read-back response uses
+                   the same 8042 output buffer as scan codes and must not be
+                   consumed by the keyboard ISR. */
+                keyboard_controller_irq_ready = nova_keyboard_enable_irq();
+                if (keyboard_controller_irq_ready) {
+                    keyboard_route_unmasked =
+                        nova_ioapic_set_gsi_mask(keyboard_gsi, 0u);
+                    keyboard_irq_ready = keyboard_route_unmasked;
+                    if (!keyboard_route_unmasked) {
+                        (void)nova_ioapic_set_gsi_mask(keyboard_gsi, 1u);
+                        (void)nova_keyboard_disable_irq();
+                    }
+                }
+            }
+        }
+    }
+
+    if (keyboard_irq_ready) {
+        console_write("PS/2 keyboard: IRQ1 routed through IOAPIC GSI ");
+        print_unsigned(keyboard_gsi);
+        console_write(" to vector 0x41; APIC EOI enabled.\n");
+    } else if (!keyboard_prepared) {
+        console_write("PS/2 keyboard: controller setup failed; polling input will be attempted.\n");
+    } else if (!ioapic_ready) {
+        console_write("PS/2 keyboard: IOAPIC unavailable; polling fallback active.\n");
+    } else if (!keyboard_lapic.enabled) {
+        console_write("PS/2 keyboard: local APIC unavailable; polling fallback active.\n");
+    } else if (!keyboard_override_ready) {
+        console_write("PS/2 keyboard: ACPI ISA IRQ1 override could not be resolved; polling fallback active.\n");
+    } else if (!keyboard_route_ready) {
+        struct nova_ioapic_summary route_report;
+        nova_ioapic_get_summary(&route_report);
+        console_write("PS/2 keyboard: IOAPIC route setup failed at stage ");
+        print_unsigned(route_report.status);
+        console_write("; polling fallback active.\n");
+    } else if (!keyboard_controller_irq_ready) {
+        console_write("PS/2 keyboard: 8042 controller refused IRQ1 enable while IOAPIC route remained masked; polling fallback active.\n");
+        print_keyboard_summary();
+    } else if (!keyboard_route_unmasked) {
+        console_write("PS/2 keyboard: IOAPIC route unmask failed; controller IRQ1 rolled back; polling fallback active.\n");
+        print_keyboard_summary();
     }
 
     const int pci_device_count = nova_pci_scan();
@@ -769,7 +894,7 @@ void kernel_main(void) {
         heap_probe_ok = checks_ok;
     }
     console_write(heap_probe_ok ? "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified.\n" : "Kernel heap: unavailable or failed verification.\n");
-    console_write("Input: PS/2 keyboard polling + COM1 serial.\n");
+    console_write(keyboard_irq_ready ? "Input: PS/2 keyboard IOAPIC IRQ1 + COM1 serial.\n" : "Input: PS/2 keyboard polling fallback + COM1 serial.\n");
     console_write("Security note: early kernel only; do not use as a secure production OS.\n");
     console_write("Type HELP to see the available commands.\n\n");
     console_prompt();
@@ -777,7 +902,7 @@ void kernel_main(void) {
     for (;;) {
         const int serial_char = nova_serial_read_char();
         if (serial_char >= 0) accept_input_char((char)serial_char);
-        const char keyboard_char = nova_keyboard_poll();
+        const char keyboard_char = nova_keyboard_read_char();
         if (keyboard_char != 0) accept_input_char(keyboard_char);
         __asm__ volatile ("pause");
     }

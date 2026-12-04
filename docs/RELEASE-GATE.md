@@ -25,7 +25,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] ACPI RSDP/SDT checksum validation and MADT IOAPIC/ISA override topology decoding.
 - [x] Read-only PCI mechanism #1 enumeration (no BAR assignment or bus mastering).
 - [x] PIT-calibrated local APIC periodic timer with vector 0x40, local EOI and QEMU two-tick boot check.
-- [ ] IOAPIC interrupt-source override programming, selected device IRQ delivery and EOI/routing tests.
+- [x] First selected device IRQ: PS/2 keyboard IRQ1 resolved through MADT to an IOAPIC GSI, vector 0x41, with local APIC EOI and QEMU QMP input verification.
+- [ ] Additional ISA interrupt-source overrides, device IRQ delivery, and EOI/routing tests.
 - [ ] PCIe ECAM, bridge resource management and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
 - [ ] VFS, read/write filesystem, mount policy, file permissions and crash-safe behavior.
 - [ ] Ring-3 userspace, syscall ABI, scheduler, processes, threads and isolation.
