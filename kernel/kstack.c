@@ -95,24 +95,30 @@ static void rollback_allocation(struct nova_kstack_record *record,
     if (high_guard_reserved) {
         if (nova_vmm_guard_release(record->high_guard))
             high_guard_reserved = 0u;
-        else
+        else {
             cleanup_ok = 0;
+            high_guard_reserved =
+                (uint8_t)nova_vmm_guard_reserve(record->high_guard);
+        }
     }
     if (low_guard_reserved) {
         if (nova_vmm_guard_release(record->low_guard))
             low_guard_reserved = 0u;
-        else
+        else {
             cleanup_ok = 0;
+            low_guard_reserved =
+                (uint8_t)nova_vmm_guard_reserve(record->low_guard);
+        }
     }
 
     /* Preserve both boundaries if a partial cleanup left this slot unusable. */
     if (!cleanup_ok) {
-        if (!high_guard_reserved &&
-            nova_vmm_guard_reserve(record->high_guard))
-            high_guard_reserved = 1u;
-        if (!low_guard_reserved &&
-            nova_vmm_guard_reserve(record->low_guard))
-            low_guard_reserved = 1u;
+        if (!high_guard_reserved)
+            high_guard_reserved =
+                (uint8_t)nova_vmm_guard_reserve(record->high_guard);
+        if (!low_guard_reserved)
+            low_guard_reserved =
+                (uint8_t)nova_vmm_guard_reserve(record->low_guard);
         record->state = NOVA_KSTACK_RECORD_QUARANTINED;
     } else {
         clear_record(record);
