@@ -36,6 +36,9 @@ jobs:
              grep -q "Physical page allocator: zero-page, release, reuse and double-free rejection verified" build/qemu-serial.log && \
              grep -q "Virtual-memory mapper: map, write, translate, NX and unmap verified" build/qemu-serial.log && \
              grep -q "Virtual-memory mapper: empty VMM-owned page-table levels reclaimed on final sibling unmap" build/qemu-serial.log && \
+             grep -q "Virtual-memory mapper: per-page protection updates verified; W+X rejected" build/qemu-serial.log && \
+             grep -q "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released" build/qemu-serial.log && \
+
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
@@ -95,6 +98,31 @@ jobs:
             exit 1
           fi
 
+      - name: Build guard-page fault injection ISO
+        run: make guardfault-test-iso
+
+      - name: Verify guard-page fault diagnostics
+        shell: bash
+        run: |
+          set +e
+          timeout 5s qemu-system-x86_64 \
+            -machine q35 -m 512M -cdrom build-guardfault/novaos.iso -boot d \
+            -display none -serial stdio -monitor none -no-reboot -no-shutdown \
+            2>&1 | tee build-guardfault/qemu-guardfault.log
+          qemu_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$qemu_status" -eq 124 ] && \
+             grep -Fq "NOVA GUARD TEST: reserved address remains unmapped; provoking supervisor write fault." build-guardfault/qemu-guardfault.log && \
+             grep -Fq "Page fault: dedicated IST3 stack was selected" build-guardfault/qemu-guardfault.log && \
+             grep -Fq "Page-fault address (CR2): 0x0000500000000000" build-guardfault/qemu-guardfault.log && \
+             grep -Fq "page not present, write access, supervisor access" build-guardfault/qemu-guardfault.log; then
+            echo "NOVA OS reserved guard-page fault test passed."
+          else
+            echo "Guard-page fault test failed (QEMU exit: $qemu_status)."
+            cat build-guardfault/qemu-guardfault.log
+            exit 1
+          fi
+
       - name: Build double-fault injection ISO
         run: make doublefault-test-iso
 
@@ -130,6 +158,9 @@ jobs:
             build-pagefault/kernel.elf
             build-pagefault/novaos.iso
             build-pagefault/qemu-pagefault.log
+            build-guardfault/kernel.elf
+            build-guardfault/novaos.iso
+            build-guardfault/qemu-guardfault.log
             build-doublefault/kernel.elf
             build-doublefault/novaos.iso
             build-doublefault/qemu-doublefault.log
