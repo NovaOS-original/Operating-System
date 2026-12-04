@@ -43,7 +43,7 @@ jobs:
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
              grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \
              grep -q "Exception stacks: dynamic guarded IST1/IST2/IST3 installed and read-back verified" build/qemu-serial.log && \
-             grep -q "TSS RSP0: guarded runtime stack installed and read-back verified" build/qemu-serial.log && \
+             grep -q "TSS RSP0: dedicated guarded entry stack installed; distinct from live runtime stack and read-back verified" build/qemu-serial.log && \
              grep -q "Kernel execution stack: switched to guarded runtime stack; active RSP verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
