@@ -1453,6 +1453,29 @@ void kernel_main(void) {
     console_write(guard_registry_capacity_probe_ok ? "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified.\n" : "Virtual-memory manager: guard registry capacity verification failed or unavailable.\n");
     console_write(heap_guard_probe_ok ? "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked.\n" : "Kernel heap: boundary guard-page verification failed or unavailable.\n");
     console_write(heap_probe_ok ? "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified.\n" : "Kernel heap: unavailable or failed verification.\n");
+    console_write(kstack_probe_ok ? "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified.\n" : "Kernel stacks: guarded allocator verification failed or unavailable.\n");
+#if defined(NOVA_TEST_KSTACK_GUARD_LOW_FAULT) || defined(NOVA_TEST_KSTACK_GUARD_HIGH_FAULT)
+    if (!kstack_probe_ok) {
+        console_write("NOVA TEST ERROR: guarded kernel stack precondition failed.\n");
+        stop_machine();
+    }
+    struct nova_kernel_stack fault_stack = {0};
+    if (!nova_kstack_alloc(4u, &fault_stack)) {
+        console_write("NOVA TEST ERROR: guarded kernel stack allocation failed.\n");
+        stop_machine();
+    }
+#if defined(NOVA_TEST_KSTACK_GUARD_LOW_FAULT)
+    console_write("NOVA KSTACK GUARD TEST: provoking supervisor write at the lower stack guard.\n");
+    *(volatile uint64_t *)(uintptr_t)fault_stack.low_guard =
+        0x4e4f56414b53544bull;
+#else
+    console_write("NOVA KSTACK GUARD TEST: provoking supervisor write at the upper stack guard.\n");
+    *(volatile uint64_t *)(uintptr_t)fault_stack.high_guard =
+        0x4e4f56414b53544bull;
+#endif
+    console_write("NOVA TEST ERROR: kernel stack guard access unexpectedly succeeded.\n");
+    stop_machine();
+#endif
 #if defined(NOVA_TEST_HEAP_GUARD_FAULT)
     if (!heap_probe_ok || !heap_guard_probe_ok) {
         console_write("NOVA TEST ERROR: kernel heap guard-fault precondition failed.\n");
