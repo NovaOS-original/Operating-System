@@ -10,6 +10,7 @@
 #include "nova/heap.h"
 #include "nova/kstack.h"
 #include "nova/gdt.h"
+#include "nova/thread.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
 #include "nova/acpi.h"
@@ -465,6 +466,33 @@ static void security_audit(void) {
     console_write("W^X checks cover new NOVA mappings; bootloader mappings are not yet fully audited.\n");
 }
 
+static void print_thread_summary(void) {
+    struct nova_thread_stats stats;
+    nova_thread_get_stats(&stats);
+    if (!stats.initialized) {
+        console_write("Kernel threads: not initialized.\\n");
+        return;
+    }
+    console_write("Cooperative kernel threads: initialized (single CPU, yield-only).\\n");
+    console_write("Created: ");
+    print_unsigned(stats.created);
+    console_write("; completed: ");
+    print_unsigned(stats.completed);
+    console_write("; context switches: ");
+    print_unsigned(stats.context_switches);
+    console_write("\\nStack checks passed: ");
+    print_unsigned(stats.stack_checks_passed);
+    console_write("; failed: ");
+    print_unsigned(stats.stack_checks_failed);
+    console_write("\\nReady: ");
+    print_unsigned(stats.ready_threads);
+    console_write("; running: ");
+    print_unsigned(stats.running_threads);
+    console_write("; finished: ");
+    print_unsigned(stats.finished_threads);
+    console_write("\\nPreemptive scheduling and SMP are not implemented.\\n");
+}
+
 static void print_help(void) {
     console_write("Available commands:\n");
     console_write("  help             Show this help\n");
@@ -479,6 +507,7 @@ static void print_help(void) {
     console_write("  lapic            Local APIC status and routing state\n");
     console_write("  ioapic           IOAPIC controller and enabled-route status\n");
     console_write("  keyboard         PS/2 keyboard controller and IRQ statistics\n");
+    console_write("  threads          Cooperative kernel-thread scheduler statistics\n");
     console_write("  vm               Virtual-machine capability report\n");
     console_write("  uptime           Time since kernel timer initialization\n");
     console_write("  arch             Supported architecture status\n");
@@ -566,6 +595,7 @@ static void execute_command(char *line) {
     else if (text_equal(command, "LAPIC")) print_lapic_summary();
     else if (text_equal(command, "IOAPIC")) print_ioapic_summary();
     else if (text_equal(command, "KEYBOARD")) print_keyboard_summary();
+    else if (text_equal(command, "THREADS")) print_thread_summary();
     else if (text_equal(command, "VM")) print_vm_report();
     else if (text_equal(command, "UPTIME")) {
         const uint64_t ticks = nova_timer_ticks();
@@ -1594,6 +1624,13 @@ void kernel_main(void) {
     console_write("NOVA TEST ERROR: lower heap boundary guard access unexpectedly succeeded.\n");
     stop_machine();
 #endif
+    const int thread_probe_ok = nova_thread_init() &&
+                                nova_thread_self_test();
+    console_write(thread_probe_ok ?
+        "Kernel threads: two guarded stacks cooperatively switched, yielded and completed.\\n" :
+        "Kernel threads: cooperative context-switch verification failed or unavailable.\\n");
+    if (!thread_probe_ok) stop_machine();
+
     keyboard_irq_active = (uint8_t)keyboard_irq_ready;
     if (!nova_kstack_alloc(8u, &guarded_runtime_stack)) {
         console_write("NOVA FATAL: could not allocate guarded kernel execution stack.\n");
