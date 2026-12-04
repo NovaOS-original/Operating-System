@@ -295,6 +295,9 @@ int nova_kstack_free(struct nova_kernel_stack *stack) {
     }
 
     if (!nova_vmm_guard_release(record->high_guard)) {
+        /* A failed release may mean the reservation was already absent. */
+        (void)nova_vmm_guard_reserve(record->high_guard);
+        (void)nova_vmm_guard_reserve(record->low_guard);
         if (!restore_unmapped_pages(record, unmapped_pages)) {
             record->state = NOVA_KSTACK_RECORD_QUARANTINED;
             stack->ready = 0u;
@@ -306,6 +309,7 @@ int nova_kstack_free(struct nova_kernel_stack *stack) {
     if (!nova_vmm_guard_release(record->low_guard)) {
         const int high_restored =
             nova_vmm_guard_reserve(record->high_guard);
+        (void)nova_vmm_guard_reserve(record->low_guard);
         const int pages_restored =
             high_restored && restore_unmapped_pages(record, unmapped_pages);
         if (!pages_restored) {
