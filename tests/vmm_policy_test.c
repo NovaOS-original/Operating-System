@@ -47,6 +47,46 @@ int main(void) {
                                               NOVA_VMM_CACHE_DISABLE));
     assert(!nova_vmm_validate_flags(1ull << 20));
 
-    puts("Virtual-memory canonical-address and W^X policy tests passed.");
+    assert(((NOVA_VMM_USER_BASE >> 39) & 0x1ffu) ==
+           NOVA_VMM_USER_PML4_INDEX);
+    assert((((NOVA_VMM_USER_LIMIT - 1u) >> 39) & 0x1ffu) ==
+           NOVA_VMM_USER_PML4_INDEX);
+    assert(NOVA_VMM_USER_LIMIT - NOVA_VMM_USER_BASE ==
+           UINT64_C(0x8000000000));
+    assert(nova_vmm_is_user_aperture_address(NOVA_VMM_USER_BASE));
+    assert(nova_vmm_is_user_aperture_address(NOVA_VMM_USER_LIMIT - 1u));
+    assert(!nova_vmm_is_user_aperture_address(NOVA_VMM_USER_BASE - 0x1000u));
+    assert(!nova_vmm_is_user_aperture_address(NOVA_VMM_USER_LIMIT));
+    assert(nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_BASE, NOVA_VMM_USER | NOVA_VMM_EXECUTE));
+    assert(nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_BASE + 0x1000u,
+        NOVA_VMM_USER | NOVA_VMM_WRITE));
+    assert(nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_LIMIT - 0x1000u,
+        NOVA_VMM_USER));
+    assert(!nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_BASE, NOVA_VMM_EXECUTE));
+    assert(!nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_BASE, NOVA_VMM_USER | NOVA_VMM_WRITE | NOVA_VMM_EXECUTE));
+    assert(!nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_BASE + 1u, NOVA_VMM_USER | NOVA_VMM_WRITE));
+    assert(!nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_BASE - 0x1000u, NOVA_VMM_USER | NOVA_VMM_WRITE));
+    assert(!nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_LIMIT, NOVA_VMM_USER | NOVA_VMM_WRITE));
+    assert(!nova_vmm_validate_user_mapping(
+        NOVA_VMM_USER_LIMIT - (0x1000u / 2u),
+        NOVA_VMM_USER | NOVA_VMM_WRITE));
+    assert(nova_vmm_validate_kernel_mapping(
+        0x0000500000000000ull, NOVA_VMM_WRITE));
+    assert(nova_vmm_validate_kernel_mapping(
+        0xfffffe0000037000ull, NOVA_VMM_WRITE));
+    assert(!nova_vmm_validate_kernel_mapping(
+        NOVA_VMM_USER_BASE, NOVA_VMM_WRITE));
+    assert(!nova_vmm_validate_kernel_mapping(
+        0x0000500000000000ull, NOVA_VMM_USER | NOVA_VMM_WRITE));
+
+    puts("Virtual-memory canonical-address, W^X and user-aperture policy tests passed.");
     return 0;
 }

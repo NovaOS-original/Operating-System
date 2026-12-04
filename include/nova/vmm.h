@@ -10,6 +10,11 @@
 #define NOVA_VMM_CACHE_DISABLE (1u << 3) /* Select an uncacheable PAT entry. */
 #define NOVA_VMM_WRITE_THROUGH (1u << 4) /* Select a write-through PAT entry. */
 
+/* One 512 GiB PML4 slot reserved exclusively for future per-process mappings. */
+#define NOVA_VMM_USER_BASE UINT64_C(0x0000700000000000)
+#define NOVA_VMM_USER_LIMIT UINT64_C(0x0000708000000000)
+#define NOVA_VMM_USER_PML4_INDEX 224u
+
 struct nova_vmm_stats {
     uint64_t root_physical;
     uint64_t map_operations;
@@ -32,6 +37,9 @@ int nova_vmm_find_pat_index(uint64_t pat_value, uint8_t memory_type,
 int nova_vmm_is_canonical(uint64_t virtual_address);
 int nova_vmm_validate_virtual_page(uint64_t virtual_address);
 int nova_vmm_validate_flags(uint64_t flags);
+int nova_vmm_is_user_aperture_address(uint64_t virtual_address);
+int nova_vmm_validate_user_mapping(uint64_t virtual_address, uint64_t flags);
+int nova_vmm_validate_kernel_mapping(uint64_t virtual_address, uint64_t flags);
 
 int nova_vmm_init(uint64_t hhdm_offset);
 int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags);

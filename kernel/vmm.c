@@ -345,7 +345,7 @@ int nova_vmm_init(uint64_t offset) {
 }
 
 int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
-    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address) ||
+    if (!vmm_ready || !nova_vmm_validate_kernel_mapping(virtual_address, flags) ||
         (physical_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
         (physical_address & ~physical_address_mask) != 0 ||
         !nova_vmm_validate_flags(flags) ||
@@ -389,8 +389,7 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
 }
 
 int nova_vmm_protect(uint64_t virtual_address, uint64_t flags) {
-    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address) ||
-        !nova_vmm_validate_flags(flags) ||
+    if (!vmm_ready || !nova_vmm_validate_kernel_mapping(virtual_address, flags) ||
         ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
         ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
          pat_write_through_index == 0xffu))
@@ -440,7 +439,8 @@ int nova_vmm_protect(uint64_t virtual_address, uint64_t flags) {
 }
 
 int nova_vmm_guard_reserve(uint64_t virtual_address) {
-    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address))
+    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address) ||
+        nova_vmm_is_user_aperture_address(virtual_address))
         return 0;
 
     const uint64_t saved_flags = irq_save();
@@ -462,7 +462,8 @@ int nova_vmm_guard_reserve(uint64_t virtual_address) {
 }
 
 int nova_vmm_guard_release(uint64_t virtual_address) {
-    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address))
+    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address) ||
+        nova_vmm_is_user_aperture_address(virtual_address))
         return 0;
 
     const uint64_t saved_flags = irq_save();
@@ -479,7 +480,7 @@ int nova_vmm_guard_release(uint64_t virtual_address) {
 
 int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
     if (!vmm_ready || physical_address == NULL ||
-        !nova_vmm_validate_virtual_page(virtual_address))
+        !nova_vmm_validate_kernel_mapping(virtual_address, 0u))
         return 0;
 
     const uint64_t saved_flags = irq_save();
