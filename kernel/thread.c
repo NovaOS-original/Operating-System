@@ -122,8 +122,12 @@ int nova_thread_create(nova_thread_entry_t entry, void *argument,
             thread->stack.bottom, thread->stack.top,
             entry_address, argument_value,
             bootstrap_address, exit_address, &thread->saved_rsp)) {
-        (void)nova_kstack_free(&thread->stack);
-        *thread = (struct nova_thread){0};
+        if (nova_kstack_free(&thread->stack)) {
+            *thread = (struct nova_thread){0};
+        } else {
+            /* Keep ownership visible; the scheduler will retry release. */
+            thread->state = NOVA_THREAD_FINISHED;
+        }
         return 0;
     }
 
