@@ -6,7 +6,7 @@ NOVA OS is an independent operating-system research project. Its current impleme
 
 - x86_64 ELF kernel with hybrid Limine BIOS/UEFI ISO, framebuffer console and PS/2/serial input
 - Kernel GDT/TSS, IDT, dedicated IST stacks, exception diagnostics and 100 Hz PIT reference timer
-- Bitmap-backed physical page allocator, four-level page mapper with owned-table reclamation, per-page protection updates and reserved guard-page slots, and bounded kernel heap
+- Bitmap-backed physical page allocator, four-level page mapper with owned-table reclamation, per-page protection updates and reserved guard-page slots, and a 16 MiB kernel heap with low/high boundary guards
 - NXE, CR0.WP, W+X checks and active PAT-derived UC/WT memory types
 - Validated ACPI RSDP/SDT and MADT topology discovery, including IOAPIC and ISA IRQ override records
 - Read-only PCI configuration mechanism #1 enumeration
@@ -42,4 +42,4 @@ The `lapic` report includes local timer calibration and status. The `ioapic` rep
 
 ## Compatibility and security
 
-Only x86_64 is currently built. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not yet natively executable. The VMM currently manages one address space on one CPU. Guard reservations are not yet integrated with kernel/heap/thread stacks; multi-process address spaces and SMP-safe mapping/protection/guard operations and TLB shootdowns are not implemented. The kernel is an early research OS, not hardened software and not suitable for sensitive workloads.
+Only x86_64 is currently built. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not yet natively executable. The VMM currently manages one address space on one CPU. The heap arena has low/high guard pages; the boot stack and future thread stacks do not yet have guards. Multi-process address spaces and SMP-safe mapping/protection/guard operations and TLB shootdowns are not implemented. The kernel is an early research OS, not hardened software and not suitable for sensitive workloads.
