@@ -19,6 +19,7 @@
 #define X86_PAGE_SIZE    4096ull
 #define X86_MAX_PHYS_BITS 52u
 #define NOVA_VMM_MAX_OWNED_TABLES 1024u
+#define NOVA_VMM_MAX_GUARD_PAGES 256u
 
 static uint64_t hhdm_offset;
 static uint64_t physical_address_mask;
@@ -26,6 +27,9 @@ static uint64_t root_physical;
 static volatile uint64_t *root_table;
 static uint64_t map_operations;
 static uint64_t unmap_operations;
+static uint64_t protect_operations;
+static uint64_t guard_page_count;
+static uint64_t guard_virtual_pages[NOVA_VMM_MAX_GUARD_PAGES];
 static uint64_t owned_table_physical[NOVA_VMM_MAX_OWNED_TABLES];
 static size_t owned_table_count;
 static uint64_t reclaimed_page_table_count;
@@ -165,6 +169,17 @@ static uint64_t physical_from_hhdm_pointer(const void *pointer) {
         (physical & ~physical_address_mask) != 0)
         return UINT64_MAX;
     return physical;
+}
+
+static size_t guard_page_index(uint64_t virtual_address) {
+    for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i) {
+        if (guard_virtual_pages[i] == virtual_address) return i;
+    }
+    return NOVA_VMM_MAX_GUARD_PAGES;
+}
+
+static int guard_page_is_reserved(uint64_t virtual_address) {
+    return guard_page_index(virtual_address) != NOVA_VMM_MAX_GUARD_PAGES;
 }
 
 static size_t owned_table_index(uint64_t physical) {
@@ -327,9 +342,7 @@ int nova_vmm_init(uint64_t offset) {
 }
 
 int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
-    if (!vmm_ready || !nova_vmm_is_canonical(virtual_address) ||
-        virtual_address < X86_PAGE_SIZE ||
-        (virtual_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
+    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address) ||
         (physical_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
         (physical_address & ~physical_address_mask) != 0 ||
         !nova_vmm_validate_flags(flags) ||
@@ -339,6 +352,10 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
         return 0;
 
     const uint64_t saved_flags = irq_save();
+    if (guard_page_is_reserved(virtual_address)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
     struct page_table_walk walk;
     if (!locate_page_tables(virtual_address, &walk,
                             (flags & NOVA_VMM_USER) != 0, 1) ||
@@ -367,11 +384,105 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
     return 1;
 }
 
+int nova_vmm_protect(uint64_t virtual_address, uint64_t flags) {
+    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address) ||
+        !nova_vmm_validate_flags(flags) ||
+        ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
+        ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
+         pat_write_through_index == 0xffu))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (guard_page_is_reserved(virtual_address)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    struct page_table_walk walk;
+    if (!locate_page_tables(virtual_address, &walk, 0, 0) ||
+        walk.leaf == NULL || (*walk.leaf & X86_PAGE_PRESENT) == 0u) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    /* Promote ancestor permissions when needed. Never demote them here:
+       sibling leaf mappings may legitimately require broader permissions. */
+    for (size_t level = 0; level < 3u; ++level) {
+        volatile uint64_t *parent = walk.tables[level];
+        uint64_t entry = parent[walk.indexes[level]];
+        if ((flags & NOVA_VMM_WRITE) != 0u) entry |= X86_PAGE_WRITE;
+        if ((flags & NOVA_VMM_USER) != 0u) entry |= X86_PAGE_USER;
+        parent[walk.indexes[level]] = entry;
+    }
+
+    uint64_t entry = *walk.leaf;
+    entry &= ~(X86_PAGE_WRITE | X86_PAGE_USER | X86_PAGE_PWT |
+               X86_PAGE_PCD | X86_PAGE_NX | X86_PAGE_PAT_4K);
+    if ((flags & NOVA_VMM_WRITE) != 0u) entry |= X86_PAGE_WRITE;
+    if ((flags & NOVA_VMM_USER) != 0u) entry |= X86_PAGE_USER;
+    if ((flags & NOVA_VMM_CACHE_DISABLE) != 0u)
+        apply_pat_index(&entry, pat_uc_index);
+    else if ((flags & NOVA_VMM_WRITE_THROUGH) != 0u)
+        apply_pat_index(&entry, pat_write_through_index);
+    if ((flags & NOVA_VMM_EXECUTE) == 0u) entry |= X86_PAGE_NX;
+
+    *walk.leaf = entry;
+    __asm__ volatile ("mfence" : : : "memory");
+    invalidate_page(virtual_address);
+    ++protect_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_guard_reserve(uint64_t virtual_address) {
+    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (guard_page_is_reserved(virtual_address)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    uint64_t translated = 0;
+    if (nova_vmm_translate(virtual_address, &translated, NULL)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i) {
+        if (guard_virtual_pages[i] == 0u) {
+            guard_virtual_pages[i] = virtual_address;
+            ++guard_page_count;
+            irq_restore(saved_flags);
+            return 1;
+        }
+    }
+
+    irq_restore(saved_flags);
+    return 0;
+}
+
+int nova_vmm_guard_release(uint64_t virtual_address) {
+    if (!vmm_ready || !nova_vmm_validate_virtual_page(virtual_address))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    const size_t index = guard_page_index(virtual_address);
+    if (index == NOVA_VMM_MAX_GUARD_PAGES) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    guard_virtual_pages[index] = 0u;
+    if (guard_page_count != 0u) --guard_page_count;
+    irq_restore(saved_flags);
+    return 1;
+}
+
 int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
     if (!vmm_ready || physical_address == NULL ||
-        !nova_vmm_is_canonical(virtual_address) ||
-        virtual_address < X86_PAGE_SIZE ||
-        (virtual_address & (X86_PAGE_SIZE - 1ull)) != 0)
+        !nova_vmm_validate_virtual_page(virtual_address))
         return 0;
 
     const uint64_t saved_flags = irq_save();
@@ -481,6 +592,8 @@ void nova_vmm_get_stats(struct nova_vmm_stats *stats) {
     stats->root_physical = root_physical;
     stats->map_operations = map_operations;
     stats->unmap_operations = unmap_operations;
+    stats->protect_operations = protect_operations;
+    stats->guard_pages_reserved = guard_page_count;
     stats->owned_page_table_pages = owned_table_count;
     stats->reclaimed_page_table_pages = reclaimed_page_table_count;
     stats->ready = vmm_ready;
