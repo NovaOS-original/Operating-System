@@ -9,6 +9,7 @@
 #include "nova/vmm.h"
 #include "nova/heap.h"
 #include "nova/kstack.h"
+#include "nova/gdt.h"
 #include "nova/serial.h"
 #include "nova/sha256.h"
 #include "nova/acpi.h"
@@ -55,6 +56,8 @@ static struct nova_cpu_info cpu_info;
 static char input_line[128];
 static size_t input_length;
 static uint8_t swallow_line_feed;
+static struct nova_kernel_stack guarded_ist_stacks[3];
+static uint8_t guarded_ist_stacks_ready;
 
 static inline void outb(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -841,6 +844,48 @@ static int verify_kernel_stack_allocator(uint64_t hhdm_offset) {
     return checks_ok;
 }
 
+static int activate_guarded_ist_stacks(void) {
+    if (guarded_ist_stacks_ready) return 0;
+
+    size_t allocated = 0;
+    for (; allocated < 3u; ++allocated) {
+        if (!nova_kstack_alloc(4u, &guarded_ist_stacks[allocated]))
+            break;
+    }
+
+    if (allocated != 3u) {
+        while (allocated > 0u) {
+            --allocated;
+            (void)nova_kstack_free(&guarded_ist_stacks[allocated]);
+        }
+        return 0;
+    }
+
+    const uint64_t ist1_top = guarded_ist_stacks[0].top;
+    const uint64_t ist2_top = guarded_ist_stacks[1].top;
+    const uint64_t ist3_top = guarded_ist_stacks[2].top;
+    if (!nova_gdt_update_ist_stacks(ist1_top, ist2_top, ist3_top))
+        goto cleanup;
+
+    uint64_t read_ist1 = 0, read_ist2 = 0, read_ist3 = 0;
+    if (!nova_gdt_get_ist_stacks(&read_ist1, &read_ist2, &read_ist3) ||
+        read_ist1 != ist1_top || read_ist2 != ist2_top ||
+        read_ist3 != ist3_top) {
+        /* The TSS may already reference one or more new stacks: retain all. */
+        return 0;
+    }
+
+    guarded_ist_stacks_ready = 1u;
+    return 1;
+
+cleanup:
+    while (allocated > 0u) {
+        --allocated;
+        (void)nova_kstack_free(&guarded_ist_stacks[allocated]);
+    }
+    return 0;
+}
+
 void kernel_main(void) {
     nova_serial_init();
     nova_cpu_detect(&cpu_info);
@@ -1181,16 +1226,6 @@ void kernel_main(void) {
     console_write("NOVA TEST ERROR: guard-page access unexpectedly succeeded.\n");
     stop_machine();
 #endif
-#if defined(NOVA_TEST_DOUBLE_FAULT)
-    const uint64_t double_fault_probe = 0x0000600000000000ull;
-    uint64_t unexpected_mapping = 0;
-    if (!vmm_probe_ok ||
-        nova_vmm_translate(double_fault_probe, &unexpected_mapping, NULL)) {
-        console_write("NOVA TEST ERROR: double-fault injection precondition failed.\n");
-        stop_machine();
-    }
-    nova_interrupt_test_double_fault();
-#endif
     int acpi_ready = 0;
     if (vmm_ready && rsdp_request.response != NULL)
         acpi_ready = nova_acpi_init(rsdp_request.response->address);
@@ -1454,24 +1489,37 @@ void kernel_main(void) {
     console_write(heap_guard_probe_ok ? "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked.\n" : "Kernel heap: boundary guard-page verification failed or unavailable.\n");
     console_write(heap_probe_ok ? "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified.\n" : "Kernel heap: unavailable or failed verification.\n");
     console_write(kstack_probe_ok ? "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified.\n" : "Kernel stacks: guarded allocator verification failed or unavailable.\n");
-#if defined(NOVA_TEST_KSTACK_GUARD_LOW_FAULT) || defined(NOVA_TEST_KSTACK_GUARD_HIGH_FAULT)
-    if (!kstack_probe_ok) {
-        console_write("NOVA TEST ERROR: guarded kernel stack precondition failed.\n");
+    if (kstack_probe_ok)
+        guarded_ist_stacks_ready = (uint8_t)activate_guarded_ist_stacks();
+    console_write(guarded_ist_stacks_ready ?
+        "Exception stacks: dynamic guarded IST1/IST2/IST3 installed and read-back verified.\n" :
+        "Exception stacks: dynamic IST handoff failed; early static stacks remain active.\n");
+#if defined(NOVA_TEST_DOUBLE_FAULT)
+    const uint64_t double_fault_probe = 0x0000600000000000ull;
+    uint64_t unexpected_mapping = 0;
+    if (!vmm_probe_ok || !guarded_ist_stacks_ready ||
+        nova_vmm_translate(double_fault_probe, &unexpected_mapping, NULL)) {
+        console_write("NOVA TEST ERROR: guarded IST double-fault precondition failed.\n");
         stop_machine();
     }
-    struct nova_kernel_stack fault_stack = {0};
-    if (!nova_kstack_alloc(4u, &fault_stack)) {
-        console_write("NOVA TEST ERROR: guarded kernel stack allocation failed.\n");
+    nova_interrupt_test_double_fault();
+#endif
+#if defined(NOVA_TEST_KSTACK_GUARD_LOW_FAULT) || defined(NOVA_TEST_KSTACK_GUARD_HIGH_FAULT)
+    if (!kstack_probe_ok || !guarded_ist_stacks_ready) {
+        console_write("NOVA TEST ERROR: guarded IST stack precondition failed.\n");
         stop_machine();
     }
 #if defined(NOVA_TEST_KSTACK_GUARD_LOW_FAULT)
-    console_write("NOVA KSTACK GUARD TEST: provoking supervisor write at the lower stack guard.\n");
-    *(volatile uint64_t *)(uintptr_t)fault_stack.low_guard =
+    console_write("NOVA IST3 GUARD TEST: provoking supervisor write at the active page-fault IST3 lower guard.\n");
+    *(volatile uint64_t *)(uintptr_t)guarded_ist_stacks[2].low_guard =
         0x4e4f56414b53544bull;
 #else
-    console_write("NOVA KSTACK GUARD TEST: provoking supervisor write at the upper stack guard.\n");
-    *(volatile uint64_t *)(uintptr_t)fault_stack.high_guard =
+    console_write("NOVA IST3 GUARD TEST: provoking supervisor write at the active page-fault IST3 upper guard.\n");
+    *(volatile uint64_t *)(uintptr_t)guarded_ist_stacks[2].high_guard =
         0x4e4f56414b53544bull;
+#endif
+    console_write("NOVA TEST ERROR: active IST3 guard access unexpectedly succeeded.\n");
+    stop_machine();
 #endif
     console_write("NOVA TEST ERROR: kernel stack guard access unexpectedly succeeded.\n");
     stop_machine();
