@@ -727,35 +727,135 @@ static int verify_vmm_address_space_root_lifecycle(void) {
         return 0;
     const struct nova_vmm_address_space stale_handle = space;
 
-    uint64_t clone_physical = 0, clone_flags = 0;
-    uint64_t ignored = 0;
-    int checks_ok = space.root_physical != original_vmm.root_physical &&
+    const uint64_t data_virtual = NOVA_VMM_USER_BASE;
+    const uint64_t code_virtual = data_virtual + NOVA_PAGE_SIZE;
+    const uint64_t readonly_virtual = code_virtual + NOVA_PAGE_SIZE;
+    int data_mapped = nova_vmm_address_space_allocate_user_page(
+        &space, data_virtual, NOVA_VMM_USER | NOVA_VMM_WRITE);
+    int code_mapped = data_mapped &&
+        nova_vmm_address_space_allocate_user_page(
+            &space, code_virtual, NOVA_VMM_USER | NOVA_VMM_EXECUTE);
+    int readonly_mapped = code_mapped &&
+        nova_vmm_address_space_allocate_user_page(
+            &space, readonly_virtual, NOVA_VMM_USER);
+
+    if (!data_mapped || !code_mapped || !readonly_mapped) {
+        if (readonly_mapped &&
+            !nova_vmm_address_space_unmap_user_page(&space, readonly_virtual))
+            stop_machine();
+        if (code_mapped &&
+            !nova_vmm_address_space_unmap_user_page(&space, code_virtual))
+            stop_machine();
+        if (data_mapped &&
+            !nova_vmm_address_space_unmap_user_page(&space, data_virtual))
+            stop_machine();
+        if (!nova_vmm_address_space_destroy(&space))
+            stop_machine();
+        return 0;
+    }
+
+    uint64_t ignored = 0, clone_physical = 0, clone_flags = 0;
+    int checks_ok =
+        space.root_physical != original_vmm.root_physical &&
         nova_vmm_address_space_translate(&space, probe_virtual,
                                          &clone_physical, &clone_flags) &&
         clone_physical == original_physical &&
         clone_flags == original_flags &&
         !nova_vmm_address_space_translate(
-            &space, NOVA_VMM_USER_BASE, &ignored, NULL) &&
-        !nova_vmm_address_space_translate(
-            &space, NOVA_VMM_USER_LIMIT - NOVA_PAGE_SIZE, &ignored, NULL);
+            &space, NOVA_VMM_USER_LIMIT, &ignored, NULL) &&
+        !nova_vmm_translate(data_virtual, &ignored, NULL) &&
+        !nova_vmm_address_space_allocate_user_page(
+            &space, data_virtual, NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+        !nova_vmm_address_space_allocate_user_page(
+            &space, NOVA_VMM_USER_BASE - NOVA_PAGE_SIZE,
+            NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+        !nova_vmm_address_space_allocate_user_page(
+            &space, NOVA_VMM_USER_LIMIT,
+            NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+        !nova_vmm_address_space_allocate_user_page(
+            &space, readonly_virtual + NOVA_PAGE_SIZE,
+            NOVA_VMM_USER | NOVA_VMM_WRITE | NOVA_VMM_EXECUTE);
+
+    if (checks_ok) {
+        uint64_t data_pa = 0, data_flags = 0;
+        uint64_t code_pa = 0, code_flags = 0;
+        uint64_t ro_pa = 0, ro_flags = 0;
+        checks_ok =
+            nova_vmm_address_space_translate(
+                &space, data_virtual, &data_pa, &data_flags) &&
+            (data_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) ==
+                (NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+            (data_flags & NOVA_VMM_EXECUTE) == 0u &&
+            nova_vmm_address_space_translate(
+                &space, code_virtual, &code_pa, &code_flags) &&
+            (code_flags & (NOVA_VMM_USER | NOVA_VMM_EXECUTE)) ==
+                (NOVA_VMM_USER | NOVA_VMM_EXECUTE) &&
+            (code_flags & NOVA_VMM_WRITE) == 0u &&
+            nova_vmm_address_space_translate(
+                &space, readonly_virtual, &ro_pa, &ro_flags) &&
+            (ro_flags & NOVA_VMM_USER) != 0u &&
+            (ro_flags & (NOVA_VMM_WRITE | NOVA_VMM_EXECUTE)) == 0u &&
+            data_pa != code_pa && data_pa != ro_pa && code_pa != ro_pa;
+    }
 
     /* A live clone must not be destroyed while it is the active CR3. */
     if (checks_ok && nova_vmm_address_space_activate(&space)) {
-        checks_ok = !nova_vmm_address_space_destroy(&space);
-        kernel_stack_probe = 0x4e4f564153574954ull;
+        volatile uint64_t *data =
+            (volatile uint64_t *)(uintptr_t)data_virtual;
+        volatile uint64_t *code =
+            (volatile uint64_t *)(uintptr_t)code_virtual;
+        volatile uint64_t *read_only =
+            (volatile uint64_t *)(uintptr_t)readonly_virtual;
+        checks_ok = !nova_vmm_address_space_destroy(&space) &&
+            *data == 0u &&
+            *(volatile uint64_t *)(uintptr_t)
+                (data_virtual + NOVA_PAGE_SIZE - sizeof(uint64_t)) == 0u &&
+            *code == 0u && *read_only == 0u;
+
+        *data = 0x4e4f564155534552ull;
+        checks_ok = checks_ok && *data == 0x4e4f564155534552ull;
+
+        uint64_t active_pa = 0, active_flags = 0;
         checks_ok = checks_ok &&
-            kernel_stack_probe == 0x4e4f564153574954ull &&
-            nova_vmm_translate(probe_virtual, &clone_physical, &clone_flags) &&
-            clone_physical == original_physical &&
-            clone_flags == original_flags &&
-            !nova_vmm_translate(NOVA_VMM_USER_BASE, &ignored, NULL);
+            nova_vmm_translate(data_virtual, &active_pa, &active_flags) &&
+            (active_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) ==
+                (NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+            !nova_vmm_address_space_protect_user_page(
+                &space, data_virtual,
+                NOVA_VMM_USER | NOVA_VMM_WRITE | NOVA_VMM_EXECUTE) &&
+            nova_vmm_address_space_protect_user_page(
+                &space, data_virtual, NOVA_VMM_USER) &&
+            nova_vmm_translate(data_virtual, &active_pa, &active_flags) &&
+            (active_flags & NOVA_VMM_USER) != 0u &&
+            (active_flags & (NOVA_VMM_WRITE | NOVA_VMM_EXECUTE)) == 0u &&
+            nova_vmm_address_space_protect_user_page(
+                &space, data_virtual, NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+            nova_vmm_translate(data_virtual, &active_pa, &active_flags) &&
+            (active_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) ==
+                (NOVA_VMM_USER | NOVA_VMM_WRITE) &&
+            !nova_vmm_translate(NOVA_VMM_USER_LIMIT, &ignored, NULL);
+
+        /* Remove all user frames while the clone is active. Each last leaf
+           removal must reclaim the empty private page-table branch. */
+        const int code_unmapped =
+            nova_vmm_address_space_unmap_user_page(&space, code_virtual);
+        const int ro_unmapped =
+            nova_vmm_address_space_unmap_user_page(&space, readonly_virtual);
+        const int data_unmapped =
+            nova_vmm_address_space_unmap_user_page(&space, data_virtual);
+        checks_ok = checks_ok && code_unmapped && ro_unmapped &&
+            data_unmapped &&
+            !nova_vmm_translate(data_virtual, &ignored, NULL) &&
+            !nova_vmm_translate(code_virtual, &ignored, NULL) &&
+            !nova_vmm_address_space_translate(
+                &space, data_virtual, &ignored, NULL);
     } else {
         checks_ok = 0;
     }
 
     /*
-     * This is essential even if a previous check failed: never continue boot
-     * with an unexpected clone active, and never free an active root.
+     * Always return to the boot/kernel root before releasing the clone.
+     * If restoration fails, stop rather than continue with an unknown CR3.
      */
     if (!nova_vmm_address_space_activate_kernel())
         stop_machine();
@@ -764,9 +864,10 @@ static int verify_vmm_address_space_root_lifecycle(void) {
     nova_vmm_get_stats(&restored_vmm);
     checks_ok = checks_ok &&
         restored_vmm.root_physical == original_vmm.root_physical &&
-        kernel_stack_probe == 0x4e4f564153574954ull &&
+        kernel_stack_probe == 0x4e4f564153504143ull &&
         nova_vmm_translate(probe_virtual, &clone_physical, &clone_flags) &&
-        clone_physical == original_physical && clone_flags == original_flags;
+        clone_physical == original_physical && clone_flags == original_flags &&
+        !nova_vmm_translate(data_virtual, &ignored, NULL);
 
     if (!nova_vmm_address_space_destroy(&space))
         stop_machine();
@@ -794,8 +895,8 @@ static int verify_vmm_address_space_root_lifecycle(void) {
     }
     checks_ok = checks_ok && created == NOVA_VMM_ADDRESS_SPACE_CAPACITY;
     struct nova_vmm_address_space overflow = {0};
-    const int overflow_rejected = !nova_vmm_address_space_create(&overflow);
-    checks_ok = checks_ok && overflow_rejected;
+    checks_ok = checks_ok &&
+        !nova_vmm_address_space_create(&overflow);
     while (created > 0u) {
         --created;
         if (!nova_vmm_address_space_destroy(&pool[created]))
