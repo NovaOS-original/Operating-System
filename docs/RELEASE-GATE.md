@@ -26,6 +26,7 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Bounded page-backed dynamic kernel-stack allocator with unmapped low/high guards; host layout tests and QEMU permission, allocation, release/reuse and exact guard-fault tests.
 - [x] Replace active TSS IST1/IST2/IST3 with three independently guarded page-backed stacks after PMM/VMM startup; QEMU verifies read-back, page-fault IST3 guards and double-fault IST1 use.
 - [x] Switch the live kernel shell/input loop to a guarded page-backed execution stack; QEMU verifies active RSP and both lower/upper guards.
+- [x] Update TSS.RSP0 to the guarded runtime stack with canonical/alignment validation and QEMU boot read-back; actual ring-3 transition remains unimplemented and untested.
 - [ ] Convert the fixed Limine entry stack and future user RSP0 to guarded/runtime ownership; scheduler/context switching, per-CPU stacks, SMP locking, corruption hardening and process arenas.
 - [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
 - [x] Deliberate double-fault injection: provoke #PF with a non-present #PF IDT gate and verify #DF on IST1 in QEMU.
