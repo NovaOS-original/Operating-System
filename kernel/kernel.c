@@ -470,27 +470,27 @@ static void print_thread_summary(void) {
     struct nova_thread_stats stats;
     nova_thread_get_stats(&stats);
     if (!stats.initialized) {
-        console_write("Kernel threads: not initialized.\\n");
+        console_write("Kernel threads: not initialized.\n");
         return;
     }
-    console_write("Cooperative kernel threads: initialized (single CPU, yield-only).\\n");
+    console_write("Cooperative kernel threads: initialized (single CPU, yield-only).\n");
     console_write("Created: ");
     print_unsigned(stats.created);
     console_write("; completed: ");
     print_unsigned(stats.completed);
     console_write("; context switches: ");
     print_unsigned(stats.context_switches);
-    console_write("\\nStack checks passed: ");
+    console_write("\nStack checks passed: ");
     print_unsigned(stats.stack_checks_passed);
     console_write("; failed: ");
     print_unsigned(stats.stack_checks_failed);
-    console_write("\\nReady: ");
+    console_write("\nReady: ");
     print_unsigned(stats.ready_threads);
     console_write("; running: ");
     print_unsigned(stats.running_threads);
     console_write("; finished: ");
     print_unsigned(stats.finished_threads);
-    console_write("\\nPreemptive scheduling and SMP are not implemented.\\n");
+    console_write("\nPreemptive scheduling and SMP are not implemented.\n");
 }
 
 static void print_help(void) {
@@ -1627,8 +1627,8 @@ void kernel_main(void) {
     const int thread_probe_ok = nova_thread_init() &&
                                 nova_thread_self_test();
     console_write(thread_probe_ok ?
-        "Kernel threads: two guarded stacks cooperatively switched, yielded and completed.\\n" :
-        "Kernel threads: cooperative context-switch verification failed or unavailable.\\n");
+        "Kernel threads: two guarded stacks cooperatively switched, yielded and completed.\n" :
+        "Kernel threads: cooperative context-switch verification failed or unavailable.\n");
     if (!thread_probe_ok) stop_machine();
 
     keyboard_irq_active = (uint8_t)keyboard_irq_ready;
