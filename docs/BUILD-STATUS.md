@@ -88,7 +88,7 @@ After PMM, VMM and the guarded kernel-stack allocator are initialized, NOVA now 
 
 The normal QEMU boot requires the explicit dynamic-IST activation marker. A QMP test injects a real NMI after the handoff and verifies that the NMI handler runs through IST2. The double-fault injection now runs after this handoff and therefore exercises the guard-backed IST1. Lower/upper stack-fault images write to the active IST3 stack's own guard pages; CI verifies the exact CR2 addresses and confirms the page-fault handler itself successfully uses the new IST3 stack.
 
-The fixed 64 KiB Limine entry stack and TSS RSP0 are unchanged. The kernel still has no ring-3 execution, scheduler, context switch, per-CPU stack ownership or SMP-safe memory management. Static early-boot IST buffers remain reserved in BSS as fallback storage; they are not dynamically reclaimed.
+The fixed 64 KiB Limine entry stack remains unchanged, and static early-boot IST buffers remain reserved in BSS as fallback storage; they are not dynamically reclaimed. Later milestones install guarded runtime, dedicated TSS RSP0 and cooperative thread stacks. Ring-3 execution, timer-preemptive scheduling, per-CPU stack ownership and SMP-safe memory management remain unimplemented.
 
 
 ## M3 — Guarded runtime kernel execution stack
