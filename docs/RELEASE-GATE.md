@@ -41,7 +41,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Additional ISA interrupt-source overrides, device IRQ delivery, and EOI/routing tests.
 - [ ] PCIe ECAM, bridge resource management and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
 - [ ] VFS, read/write filesystem, mount policy, file permissions and crash-safe behavior.
-- [ ] Ring-3 userspace, syscall ABI, scheduler, processes, threads and isolation.
+- [x] Cooperative ring-0 kernel threads with guarded per-thread stacks and voluntary context switching; host frame-policy tests and QEMU two-thread yield/exit/stack-check test.
+- [ ] Preemptive scheduler, ring-3 userspace, syscall ABI, processes and isolation.
 - [ ] Init/service manager, user accounts, login/session handling and persistent configuration.
 
 ## Networking and security
