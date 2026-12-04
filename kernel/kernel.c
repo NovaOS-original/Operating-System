@@ -57,6 +57,7 @@ static char input_line[128];
 static size_t input_length;
 static uint8_t swallow_line_feed;
 static struct nova_kernel_stack guarded_ist_stacks[3];
+static uint8_t guarded_ist_stacks_installed;
 static uint8_t guarded_ist_stacks_ready;
 
 static inline void outb(uint16_t port, uint8_t value) {
@@ -866,6 +867,7 @@ static int activate_guarded_ist_stacks(void) {
     const uint64_t ist3_top = guarded_ist_stacks[2].top;
     if (!nova_gdt_update_ist_stacks(ist1_top, ist2_top, ist3_top))
         goto cleanup;
+    guarded_ist_stacks_installed = 1u;
 
     uint64_t read_ist1 = 0, read_ist2 = 0, read_ist3 = 0;
     if (!nova_gdt_get_ist_stacks(&read_ist1, &read_ist2, &read_ist3) ||
@@ -1491,9 +1493,13 @@ void kernel_main(void) {
     console_write(kstack_probe_ok ? "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified.\n" : "Kernel stacks: guarded allocator verification failed or unavailable.\n");
     if (kstack_probe_ok)
         guarded_ist_stacks_ready = (uint8_t)activate_guarded_ist_stacks();
-    console_write(guarded_ist_stacks_ready ?
-        "Exception stacks: dynamic guarded IST1/IST2/IST3 installed and read-back verified.\n" :
-        "Exception stacks: dynamic IST handoff failed; early static stacks remain active.\n");
+    if (guarded_ist_stacks_ready) {
+        console_write("Exception stacks: dynamic guarded IST1/IST2/IST3 installed and read-back verified.\n");
+    } else if (guarded_ist_stacks_installed) {
+        console_write("Exception stacks: dynamic IST update committed but read-back failed; allocations retained.\n");
+    } else {
+        console_write("Exception stacks: dynamic IST handoff failed; early static stacks remain active.\n");
+    }
 #if defined(NOVA_TEST_DOUBLE_FAULT)
     const uint64_t double_fault_probe = 0x0000600000000000ull;
     uint64_t unexpected_mapping = 0;
