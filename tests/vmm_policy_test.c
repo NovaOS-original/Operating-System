@@ -21,7 +21,8 @@ int main(void) {
     assert(!nova_vmm_is_canonical(0x0000800000000000ull));
     assert(!nova_vmm_is_canonical(0xffff7fffffffffffULL));
     assert(nova_vmm_validate_virtual_page(0x1000u));
-    assert(nova_vmm_validate_virtual_page(0x00007fffffffffffull));
+    assert(nova_vmm_validate_virtual_page(0x00007ffffffff000ull));
+    assert(!nova_vmm_validate_virtual_page(0x00007fffffffffffULL));
     assert(nova_vmm_validate_virtual_page(0xffff800000000000ull));
     assert(!nova_vmm_validate_virtual_page(0u));
     assert(!nova_vmm_validate_virtual_page(0x1001u));
