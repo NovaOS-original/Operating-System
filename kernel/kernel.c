@@ -849,6 +849,33 @@ static int verify_vmm_address_space_root_lifecycle(void) {
             !nova_vmm_translate(code_virtual, &ignored, NULL) &&
             !nova_vmm_address_space_translate(
                 &space, data_virtual, &ignored, NULL);
+
+        size_t stress_pages = 0u;
+        for (; stress_pages < NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES;
+             ++stress_pages) {
+            const uint64_t address = data_virtual +
+                (uint64_t)stress_pages * NOVA_PAGE_SIZE;
+            if (!nova_vmm_address_space_allocate_user_page(
+                    &space, address, NOVA_VMM_USER | NOVA_VMM_WRITE))
+                break;
+        }
+        checks_ok = checks_ok &&
+            stress_pages == NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES &&
+            !nova_vmm_address_space_allocate_user_page(
+                &space,
+                data_virtual +
+                    (uint64_t)NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES *
+                        NOVA_PAGE_SIZE,
+                NOVA_VMM_USER | NOVA_VMM_WRITE);
+        for (size_t i = 0; i < stress_pages; ++i) {
+            const uint64_t address =
+                data_virtual + (uint64_t)i * NOVA_PAGE_SIZE;
+            if (!nova_vmm_address_space_unmap_user_page(&space, address))
+                stop_machine();
+        }
+        checks_ok = checks_ok &&
+            !nova_vmm_address_space_translate(
+                &space, data_virtual, &ignored, NULL);
     } else {
         checks_ok = 0;
     }
