@@ -1251,6 +1251,17 @@ void kernel_main(void) {
     console_write("NOVA TEST ERROR: heap boundary guard access unexpectedly succeeded.\n");
     stop_machine();
 #endif
+#if defined(NOVA_TEST_HEAP_GUARD_LOW_FAULT)
+    if (!heap_probe_ok || !heap_guard_probe_ok) {
+        console_write("NOVA TEST ERROR: lower heap guard-fault precondition failed.\n");
+        stop_machine();
+    }
+    console_write("NOVA HEAP GUARD TEST: provoking supervisor write at the lower heap boundary guard.\n");
+    *(volatile uint64_t *)(uintptr_t)NOVA_HEAP_GUARD_LOW_ADDRESS =
+        0x4e4f564148454150ull;
+    console_write("NOVA TEST ERROR: lower heap boundary guard access unexpectedly succeeded.\n");
+    stop_machine();
+#endif
     console_write(keyboard_irq_ready ? "Input: PS/2 keyboard IOAPIC IRQ1 + COM1 serial.\n" : "Input: PS/2 keyboard polling fallback + COM1 serial.\n");
     console_write("Security note: early kernel only; do not use as a secure production OS.\n");
     console_write("Type HELP to see the available commands.\n\n");
