@@ -9,6 +9,7 @@
 #define X86_PAGE_USER    (1ull << 2)
 #define X86_PAGE_PWT     (1ull << 3)
 #define X86_PAGE_PCD     (1ull << 4)
+#define X86_PAGE_ACCESSED (1ull << 5)
 #define X86_PAGE_LARGE   (1ull << 7)
 #define X86_PAGE_NX      (1ull << 63)
 #define X86_CR0_WP       (1ull << 16)
@@ -503,7 +504,9 @@ int nova_vmm_address_space_destroy(struct nova_vmm_address_space *space) {
     for (size_t i = 0; i < 512u; ++i) {
         if (i == NOVA_VMM_USER_PML4_INDEX)
             continue;
-        if (space_root[i] != kernel_root[i]) {
+        /* Hardware may set the PML4 Accessed bit in the active clone. */
+        if ((space_root[i] & ~X86_PAGE_ACCESSED) !=
+            (kernel_root[i] & ~X86_PAGE_ACCESSED)) {
             irq_restore(saved_flags);
             return 0;
         }
