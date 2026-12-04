@@ -184,6 +184,10 @@ static void print_vmm_summary(void) {
     print_unsigned(stats.map_operations);
     console_write("; unmap operations: ");
     print_unsigned(stats.unmap_operations);
+    console_write("\nVMM-owned page-table pages: ");
+    print_unsigned(stats.owned_page_table_pages);
+    console_write("; reclaimed empty pages: ");
+    print_unsigned(stats.reclaimed_page_table_pages);
     console_write("\nNew mappings reject W+X permission combinations.\n");
 }
 
