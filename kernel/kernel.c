@@ -675,38 +675,132 @@ void kernel_main(void) {
     console_write(pmm_probe_ok ? "Physical page allocator: zero-page, release, reuse and double-free rejection verified.\n" : "Physical page allocator: unavailable or failed verification.\n");
     int vmm_ready = 0;
     int vmm_probe_ok = 0;
+    int vmm_reclaim_probe_ok = 0;
     const uint64_t vmm_test_virtual = 0x0000400000000000ull;
+    const uint64_t vmm_test_virtual_sibling = vmm_test_virtual + NOVA_PAGE_SIZE;
     if (pmm_ready && hhdm != NULL)
         vmm_ready = nova_vmm_init(hhdm->offset);
     if (vmm_ready) {
+        uint64_t unexpected_physical = 0;
+        const int test_range_unmapped =
+            !nova_vmm_translate(vmm_test_virtual, &unexpected_physical, NULL) &&
+            !nova_vmm_translate(vmm_test_virtual_sibling, &unexpected_physical, NULL);
         void *test_page = nova_pmm_alloc_page();
-        if (test_page != NULL) {
-            const uint64_t test_physical =
-                (uint64_t)(uintptr_t)test_page - hhdm->offset;
+        void *sibling_page = nova_pmm_alloc_page();
+        int test_page_mapped = 0;
+        int sibling_page_mapped = 0;
+        int test_page_released = 0;
+        int sibling_page_released = 0;
+        uint64_t test_physical = UINT64_MAX;
+        uint64_t sibling_physical = UINT64_MAX;
+
+        struct nova_vmm_stats vmm_before;
+        nova_vmm_get_stats(&vmm_before);
+
+        if (test_range_unmapped && test_page != NULL && sibling_page != NULL) {
+            test_physical = (uint64_t)(uintptr_t)test_page - hhdm->offset;
+            sibling_physical = (uint64_t)(uintptr_t)sibling_page - hhdm->offset;
             if (nova_vmm_map(vmm_test_virtual, test_physical, NOVA_VMM_WRITE)) {
+                test_page_mapped = 1;
                 volatile uint64_t *mapped =
                     (volatile uint64_t *)(uintptr_t)vmm_test_virtual;
-                const uint64_t test_value = 0x4e4f5641564d4d31ull;
-                *mapped = test_value;
-                uint64_t translated = 0;
-                uint64_t effective_flags = 0;
-                const int translated_ok =
-                    nova_vmm_translate(vmm_test_virtual, &translated, &effective_flags);
-                vmm_probe_ok = translated_ok &&
-                    translated == test_physical &&
-                    *mapped == test_value &&
-                    (effective_flags & NOVA_VMM_WRITE) != 0 &&
-                    (effective_flags & NOVA_VMM_EXECUTE) == 0;
-                uint64_t removed_physical = 0;
-                if (!nova_vmm_unmap(vmm_test_virtual, &removed_physical) ||
-                    removed_physical != test_physical)
-                    vmm_probe_ok = 0;
-                if (nova_vmm_translate(vmm_test_virtual, &translated, NULL))
-                    vmm_probe_ok = 0;
+                *mapped = 0x4e4f5641564d4d31ull;
+
+                if (nova_vmm_map(vmm_test_virtual_sibling, sibling_physical,
+                                 NOVA_VMM_WRITE)) {
+                    sibling_page_mapped = 1;
+                    volatile uint64_t *sibling_mapped =
+                        (volatile uint64_t *)(uintptr_t)vmm_test_virtual_sibling;
+                    *sibling_mapped = 0x4e4f5641564d4d32ull;
+
+                    uint64_t translated = 0;
+                    uint64_t effective_flags = 0;
+                    const int first_translation_ok =
+                        nova_vmm_translate(vmm_test_virtual, &translated,
+                                           &effective_flags) &&
+                        translated == test_physical;
+                    const int first_flags_ok =
+                        (effective_flags & NOVA_VMM_WRITE) != 0u &&
+                        (effective_flags & NOVA_VMM_EXECUTE) == 0u;
+                    const int sibling_translation_ok =
+                        nova_vmm_translate(vmm_test_virtual_sibling, &translated,
+                                           &effective_flags) &&
+                        translated == sibling_physical;
+                    const int sibling_flags_ok =
+                        (effective_flags & NOVA_VMM_WRITE) != 0u &&
+                        (effective_flags & NOVA_VMM_EXECUTE) == 0u;
+                    struct nova_vmm_stats vmm_after_map;
+                    nova_vmm_get_stats(&vmm_after_map);
+
+                    uint64_t removed_physical = 0;
+                    const int first_unmap_ok =
+                        nova_vmm_unmap(vmm_test_virtual, &removed_physical) &&
+                        removed_physical == test_physical;
+                    if (first_unmap_ok) {
+                        test_page_mapped = 0;
+                        test_page_released = nova_pmm_free_page(test_page);
+                    }
+
+                    struct nova_vmm_stats vmm_after_first_unmap;
+                    nova_vmm_get_stats(&vmm_after_first_unmap);
+                    const int first_absent =
+                        !nova_vmm_translate(vmm_test_virtual, &translated, NULL);
+                    const int sibling_still_present =
+                        nova_vmm_translate(vmm_test_virtual_sibling, &translated, NULL) &&
+                        translated == sibling_physical;
+
+                    removed_physical = 0;
+                    const int sibling_unmap_ok =
+                        nova_vmm_unmap(vmm_test_virtual_sibling, &removed_physical) &&
+                        removed_physical == sibling_physical;
+                    if (sibling_unmap_ok) {
+                        sibling_page_mapped = 0;
+                        sibling_page_released = nova_pmm_free_page(sibling_page);
+                    }
+
+                    struct nova_vmm_stats vmm_after_final_unmap;
+                    nova_vmm_get_stats(&vmm_after_final_unmap);
+                    const int both_absent =
+                        !nova_vmm_translate(vmm_test_virtual, &translated, NULL) &&
+                        !nova_vmm_translate(vmm_test_virtual_sibling, &translated, NULL);
+
+                    vmm_probe_ok =
+                        first_translation_ok && first_flags_ok &&
+                        sibling_translation_ok && sibling_flags_ok &&
+                        *mapped == 0x4e4f5641564d4d31ull &&
+                        *sibling_mapped == 0x4e4f5641564d4d32ull &&
+                        first_unmap_ok && first_absent && sibling_still_present &&
+                        sibling_unmap_ok && both_absent &&
+                        test_page_released && sibling_page_released;
+
+                    const uint64_t tables_created =
+                        vmm_after_map.owned_page_table_pages -
+                        vmm_before.owned_page_table_pages;
+                    const uint64_t tables_reclaimed =
+                        vmm_after_final_unmap.reclaimed_page_table_pages -
+                        vmm_before.reclaimed_page_table_pages;
+                    vmm_reclaim_probe_ok =
+                        tables_created != 0u &&
+                        vmm_after_first_unmap.owned_page_table_pages ==
+                            vmm_after_map.owned_page_table_pages &&
+                        vmm_after_first_unmap.reclaimed_page_table_pages ==
+                            vmm_after_map.reclaimed_page_table_pages &&
+                        vmm_after_final_unmap.owned_page_table_pages ==
+                            vmm_before.owned_page_table_pages &&
+                        tables_reclaimed == tables_created;
+                }
             }
         }
+
+        /* Clean up any test page that was not mapped or not released above.
+           Never return a frame to PMM while a live mapping may still reference it. */
+        if (!test_page_mapped && !test_page_released && test_page != NULL)
+            (void)nova_pmm_free_page(test_page);
+        if (!sibling_page_mapped && !sibling_page_released && sibling_page != NULL)
+            (void)nova_pmm_free_page(sibling_page);
     }
     console_write(vmm_probe_ok ? "Virtual-memory mapper: map, write, translate, NX and unmap verified.\n" : "Virtual-memory mapper: unavailable or failed verification.\n");
+    console_write(vmm_reclaim_probe_ok ? "Virtual-memory mapper: empty VMM-owned page-table levels reclaimed on final sibling unmap.\n" : "Virtual-memory mapper: page-table reclamation verification failed or unavailable.\n");
 #if defined(NOVA_TEST_DOUBLE_FAULT)
     const uint64_t double_fault_probe = 0x0000600000000000ull;
     uint64_t unexpected_mapping = 0;
