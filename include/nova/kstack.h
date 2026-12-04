@@ -41,6 +41,13 @@ int nova_kstack_init(uint64_t hhdm_offset);
  */
 int nova_kstack_alloc(uint32_t page_count, struct nova_kernel_stack *stack);
 
+/*
+ * Switches to an allocated stack and calls entry(context) using the x86_64
+ * SysV ABI. The stack must remain allocated for the entire call.
+ */
+void nova_kstack_call_on_stack(uint64_t stack_top, void (*entry)(void *),
+                               void *context);
+
 /* Unmaps the stack, releases its frames and guards, and clears the descriptor. */
 int nova_kstack_free(struct nova_kernel_stack *stack);
 
