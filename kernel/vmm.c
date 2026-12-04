@@ -394,6 +394,196 @@ static int address_space_handle_valid(
     return address_space_record(space) != NULL;
 }
 
+static void *page_from_physical(uint64_t physical) {
+    if ((physical & (X86_PAGE_SIZE - 1u)) != 0u ||
+        physical > UINT64_MAX - hhdm_offset)
+        return NULL;
+    const uint64_t virtual_address = hhdm_offset + physical;
+    if (!nova_vmm_is_canonical(virtual_address)) return NULL;
+    return (void *)(uintptr_t)virtual_address;
+}
+
+static size_t address_space_user_page_index(
+    const struct vmm_address_space_record *record,
+    uint64_t virtual_address) {
+    if (record == NULL) return NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES;
+    for (size_t i = 0; i < record->user_page_count; ++i) {
+        if (record->user_pages[i].virtual_address == virtual_address)
+            return i;
+    }
+    return NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES;
+}
+
+static size_t address_space_user_table_index(
+    const struct vmm_address_space_record *record, uint64_t physical) {
+    if (record == NULL) return NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES;
+    for (size_t i = 0; i < record->user_table_count; ++i) {
+        if (record->user_table_physical[i] == physical) return i;
+    }
+    return NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES;
+}
+
+static int address_space_register_user_table(
+    struct vmm_address_space_record *record, uint64_t physical) {
+    if (record == NULL || physical == UINT64_MAX ||
+        record->user_table_count >= NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES ||
+        address_space_user_table_index(record, physical) !=
+            NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+        return 0;
+    record->user_table_physical[record->user_table_count++] = physical;
+    return 1;
+}
+
+static int address_space_free_user_table(
+    struct vmm_address_space_record *record, volatile uint64_t *table) {
+    if (record == NULL || table == NULL) return 0;
+    const uint64_t physical =
+        physical_from_hhdm_pointer((const void *)table);
+    const size_t index = address_space_user_table_index(record, physical);
+    if (index == NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+        return 0;
+
+    /* Do not relinquish ownership if PMM refuses to release this frame. */
+    if (!nova_pmm_free_page((void *)(uintptr_t)table))
+        return 0;
+
+    --record->user_table_count;
+    record->user_table_physical[index] =
+        record->user_table_physical[record->user_table_count];
+    record->user_table_physical[record->user_table_count] = 0u;
+    return 1;
+}
+
+static int address_space_allocate_user_table(
+    struct vmm_address_space_record *record,
+    volatile uint64_t *parent, uint16_t index) {
+    if (record == NULL || parent == NULL ||
+        parent[index] != 0u ||
+        record->user_table_count >= NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+        return 0;
+
+    void *page = nova_pmm_alloc_page();
+    if (page == NULL) return 0;
+    const uint64_t physical = physical_from_hhdm_pointer(page);
+    if (!address_space_register_user_table(record, physical)) {
+        (void)nova_pmm_free_page(page);
+        return 0;
+    }
+
+    parent[index] = physical | X86_PAGE_PRESENT |
+                    X86_PAGE_WRITE | X86_PAGE_USER;
+    __asm__ volatile ("mfence" : : : "memory");
+    return 1;
+}
+
+static int address_space_locate_user_page_tables(
+    struct vmm_address_space_record *record, uint64_t virtual_address,
+    struct page_table_walk *walk, int create) {
+    if (record == NULL || walk == NULL ||
+        !nova_vmm_validate_user_mapping(
+            virtual_address, NOVA_VMM_USER))
+        return 0;
+
+    for (size_t i = 0; i < 4u; ++i) {
+        walk->tables[i] = NULL;
+        walk->indexes[i] = 0u;
+    }
+    walk->leaf = NULL;
+    walk->depth = 0u;
+
+    volatile uint64_t *root = table_from_physical(record->root_physical);
+    if (root == NULL) return 0;
+
+    walk->indexes[0] = (uint16_t)((virtual_address >> 39) & 0x1ffu);
+    walk->indexes[1] = (uint16_t)((virtual_address >> 30) & 0x1ffu);
+    walk->indexes[2] = (uint16_t)((virtual_address >> 21) & 0x1ffu);
+    walk->indexes[3] = (uint16_t)((virtual_address >> 12) & 0x1ffu);
+    if (walk->indexes[0] != NOVA_VMM_USER_PML4_INDEX)
+        return 0;
+    walk->tables[0] = root;
+
+    for (size_t level = 0; level < 3u; ++level) {
+        volatile uint64_t *parent = walk->tables[level];
+        const uint16_t index = walk->indexes[level];
+        uint64_t entry = parent[index];
+
+        if ((entry & X86_PAGE_PRESENT) == 0u) {
+            if (!create ||
+                !address_space_allocate_user_table(record, parent, index))
+                return 0;
+            entry = parent[index];
+        }
+
+        /* All intermediate tables in the aperture must be private to this
+           address space and user-accessible; never follow a kernel table. */
+        if ((entry & X86_PAGE_LARGE) != 0u ||
+            (entry & (X86_PAGE_USER | X86_PAGE_WRITE)) !=
+                (X86_PAGE_USER | X86_PAGE_WRITE))
+            return 0;
+
+        const uint64_t child_physical = entry & physical_address_mask;
+        if (address_space_user_table_index(record, child_physical) ==
+            NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+            return 0;
+
+        volatile uint64_t *child = table_from_physical(child_physical);
+        if (child == NULL) return 0;
+        walk->tables[level + 1u] = child;
+        walk->depth = (uint8_t)(level + 1u);
+    }
+
+    walk->leaf = &walk->tables[3][walk->indexes[3]];
+    return 1;
+}
+
+static int address_space_reclaim_empty_user_tables(
+    struct vmm_address_space_record *record,
+    struct page_table_walk *walk, uint64_t virtual_address) {
+    if (record == NULL || walk == NULL) return 0;
+
+    for (int level = (int)walk->depth; level > 0; --level) {
+        volatile uint64_t *table = walk->tables[level];
+        if (!page_table_is_empty(table)) break;
+
+        const uint64_t physical =
+            physical_from_hhdm_pointer((const void *)table);
+        if (physical == UINT64_MAX ||
+            address_space_user_table_index(record, physical) ==
+                NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+            return 0;
+
+        volatile uint64_t *parent = walk->tables[level - 1];
+        if (parent == NULL) return 0;
+        const uint16_t parent_index = walk->indexes[level - 1];
+        const uint64_t parent_entry = parent[parent_index];
+        if ((parent_entry & X86_PAGE_PRESENT) == 0u ||
+            (parent_entry & physical_address_mask) != physical)
+            return 0;
+
+        parent[parent_index] = 0u;
+        __asm__ volatile ("mfence" : : : "memory");
+        invalidate_page(virtual_address);
+        if (!address_space_free_user_table(record, table)) {
+            parent[parent_index] = parent_entry;
+            __asm__ volatile ("mfence" : : : "memory");
+            invalidate_page(virtual_address);
+            return 0;
+        }
+        walk->tables[level] = NULL;
+    }
+    return 1;
+}
+
+static void address_space_remove_user_page_record(
+    struct vmm_address_space_record *record, size_t index) {
+    if (record == NULL || index >= record->user_page_count) return;
+    --record->user_page_count;
+    record->user_pages[index] =
+        record->user_pages[record->user_page_count];
+    record->user_pages[record->user_page_count] =
+        (struct vmm_user_page_record){0};
+}
+
 int nova_vmm_address_space_create(struct nova_vmm_address_space *space) {
     if (!vmm_ready || space == NULL || space->ready ||
         root_physical != kernel_root_physical ||
