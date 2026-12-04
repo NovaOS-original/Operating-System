@@ -27,6 +27,21 @@ int main(void) {
     assert(nova_gdt_ist_for_vector(32u) == 0u);
     assert(nova_gdt_ist_for_vector(255u) == 0u);
 
-    puts("GDT/TSS descriptor and IST assignment tests passed.");
+    assert(nova_gdt_validate_ist_stack_tops(
+        0xfffffe0000005000ull, 0xfffffe0000017000ull,
+        0xfffffe0000029000ull));
+    assert(!nova_gdt_validate_ist_stack_tops(0u,
+        0xfffffe0000017000ull, 0xfffffe0000029000ull));
+    assert(!nova_gdt_validate_ist_stack_tops(
+        0xfffffe0000005001ull, 0xfffffe0000017000ull,
+        0xfffffe0000029000ull));
+    assert(!nova_gdt_validate_ist_stack_tops(
+        0xfffffe0000005000ull, 0xfffffe0000005000ull,
+        0xfffffe0000029000ull));
+    assert(!nova_gdt_validate_ist_stack_tops(
+        0xfffffe0000005000ull, 0xfffffe0000017000ull,
+        0x0000800000000000ull));
+
+    puts("GDT/TSS descriptor, IST assignment and guarded stack handoff policy tests passed.");
     return 0;
 }
