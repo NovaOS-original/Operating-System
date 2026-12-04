@@ -657,12 +657,25 @@ static int verify_vmm_guard_registry_capacity(void) {
             break;
         }
         reservations[reserved_count++] = address;
+
+        if (i == 0u) {
+            /* Check duplicate rejection before the registry is full. */
+            const int duplicate_accepted = nova_vmm_guard_reserve(address);
+            struct nova_vmm_stats after_duplicate;
+            nova_vmm_get_stats(&after_duplicate);
+            if (duplicate_accepted ||
+                after_duplicate.guard_pages_reserved !=
+                    before.guard_pages_reserved + 1u) {
+                checks_ok = 0;
+                /* Clean up all copies if a regression inserted duplicates. */
+                while (nova_vmm_guard_release(address)) { }
+                --reserved_count;
+                break;
+            }
+        }
     }
 
     if (checks_ok && reserved_count > 0u) {
-        /* Duplicate reservations must fail without consuming another slot. */
-        if (nova_vmm_guard_reserve(reservations[0])) checks_ok = 0;
-
         /* The first page after the filled range must fail at full capacity. */
         const uint64_t overflow_address =
             first_address + (uint64_t)pages_to_fill * (uint64_t)NOVA_PAGE_SIZE;
