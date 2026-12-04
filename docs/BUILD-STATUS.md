@@ -57,6 +57,6 @@ The kernel heap now reserves two unmapped virtual pages: one immediately before 
 
 Normal QEMU boot verifies both addresses are reported by the heap stats, both direct map attempts are rejected, neither address translates, duplicate reservations are rejected, and the heap's two guard entries remain reserved while allocator alignment/coalescing/growth/reuse tests pass.
 
-A separate `NOVA_TEST_HEAP_GUARD_FAULT` ISO writes to the upper guard address immediately after the heap allocator tests. CI requires a supervisor write, not-present page fault on the dedicated IST3 path, with CR2 exactly equal to `0x0000500001000000`. This proves the upper heap boundary is actually unmapped in the hardware page tables.
+A separate `NOVA_TEST_HEAP_GUARD_FAULT` ISO writes to the upper guard address, and a separate `NOVA_TEST_HEAP_GUARD_LOW_FAULT` ISO writes to the lower guard address after the heap allocator tests. CI requires supervisor write, not-present page faults on the dedicated IST3 path, with CR2 exactly equal to `0x0000500001000000` and `0x00004ffffffff000`, respectively. This proves both heap boundaries are actually unmapped in the hardware page tables.
 
-The lower heap guard is checked for reservation and map rejection on normal boot; a separate deliberate lower-boundary write-fault test remains outstanding. The fixed 64 KiB boot stack and future thread stacks do not yet use guard pages.
+The lower and upper heap guards are both exercised by separate QEMU images. CI requires the supervisor write fault to report the exact CR2 address at each boundary and use the dedicated IST3 handler. The fixed 64 KiB boot stack and future thread stacks do not yet use guard pages.
