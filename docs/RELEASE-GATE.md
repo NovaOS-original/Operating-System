@@ -19,7 +19,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Bounded 16 MiB single-kernel page-backed heap with alignment, coalescing, growth and invalid/double-free checks.
 - [ ] Heap guard pages, SMP locking, corruption hardening, fuzz/property tests and process arenas.
 - [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
-- [ ] Deliberate double-fault injection and broader interrupt/fault-injection tests.
+- [x] Deliberate double-fault injection: provoke #PF with a non-present #PF IDT gate and verify #DF on IST1 in QEMU.
+- [ ] Broader interrupt/fault-injection tests, including NMI, invalid-opcode, stack, page-table and memory-exhaustion cases.
 
 ## OS services
 - [x] ACPI RSDP/SDT checksum validation and MADT IOAPIC/ISA override topology decoding.
@@ -57,4 +58,4 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.
 
-A checkbox is complete only when code exists and tests prove it. v1.3 adds a PIT-calibrated local APIC timer with a dedicated interrupt vector and verified local EOI. It keeps the PIT running as a reference/fallback and does not unmask IOAPIC device routes. IOAPIC device IRQs, SMP, PCIe resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.
+A checkbox is complete only when code exists and tests prove it. v1.4 includes a PIT-calibrated local APIC timer, QEMU-verified PS/2 keyboard IRQ1 delivery through the IOAPIC, page-fault IST3 testing, and double-fault IST1 testing. Only the keyboard route is unmasked; all other IOAPIC routes remain masked. SMP/IPI, additional device IRQs, PCIe resource management, storage/filesystems, userspace, networking, compatibility and desktop gates remain open.
