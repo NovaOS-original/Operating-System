@@ -29,7 +29,6 @@ static volatile uint64_t *root_table;
 static uint64_t map_operations;
 static uint64_t unmap_operations;
 static uint64_t protect_operations;
-static uint64_t guard_page_count;
 static uint64_t guard_virtual_pages[NOVA_VMM_MAX_GUARD_PAGES];
 static uint64_t owned_table_physical[NOVA_VMM_MAX_OWNED_TABLES];
 static size_t owned_table_count;
@@ -344,7 +343,6 @@ int nova_vmm_init(uint64_t offset) {
     if (root_table == NULL) return 0;
     owned_table_count = 0;
     reclaimed_page_table_count = 0;
-    guard_page_count = 0;
     for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
         guard_virtual_pages[i] = 0u;
 
@@ -465,7 +463,6 @@ int nova_vmm_guard_reserve(uint64_t virtual_address) {
 
     const int reserved = nova_vmm_guard_registry_reserve(
         guard_virtual_pages, NOVA_VMM_MAX_GUARD_PAGES, virtual_address);
-    if (reserved) ++guard_page_count;
     irq_restore(saved_flags);
     return reserved;
 }
@@ -482,7 +479,6 @@ int nova_vmm_guard_release(uint64_t virtual_address) {
         return 0;
     }
 
-    if (guard_page_count != 0u) --guard_page_count;
     irq_restore(saved_flags);
     return 1;
 }
