@@ -70,7 +70,8 @@
 
 ## M5 — Userspace and execution
 - [ ] Ring 3 transition and syscall ABI
-- [ ] Scheduler, process isolation and capabilities
+- [x] Cooperative single-CPU ring-0 kernel threads, guarded per-thread stacks and voluntary x86_64 context switching (non-preemptive)
+- [ ] Preemptive scheduling, ring-3 processes, process isolation and capabilities
 - [ ] ELF64 loader, dynamic linking and init process
 - [ ] Persistent shell and terminal applications
 
