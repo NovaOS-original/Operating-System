@@ -89,3 +89,12 @@ After PMM, VMM and the guarded kernel-stack allocator are initialized, NOVA now 
 The normal QEMU boot requires the explicit dynamic-IST activation marker. A QMP test injects a real NMI after the handoff and verifies that the NMI handler runs through IST2. The double-fault injection now runs after this handoff and therefore exercises the guard-backed IST1. Lower/upper stack-fault images write to the active IST3 stack's own guard pages; CI verifies the exact CR2 addresses and confirms the page-fault handler itself successfully uses the new IST3 stack.
 
 The fixed 64 KiB Limine entry stack and TSS RSP0 are unchanged. The kernel still has no ring-3 execution, scheduler, context switch, per-CPU stack ownership or SMP-safe memory management. Static early-boot IST buffers remain reserved in BSS as fallback storage; they are not dynamically reclaimed.
+
+
+## M3 — Guarded runtime kernel execution stack
+
+After memory management and guarded IST1/IST2/IST3 stacks are initialized, NOVA allocates a separate eight-page supervisor/NX kernel execution stack and calls the shell/input loop on it using a small x86_64 System V ABI stack-switch trampoline. The runtime entry validates that its live RSP lies inside the stack mapping before enabling interrupts and servicing serial/PS/2 input. The stack is kept allocated for the lifetime of the shell loop.
+
+The 64 KiB Limine entry stack remains the early boot stack used while the allocator and hardware managers initialize; it is no longer the stack used by the continuing shell loop. A separate pair of QEMU fault-injection images write to the low and high guards of the active runtime stack. CI checks that the runtime RSP marker is present and that both accesses raise supervisor not-present #PFs with the exact CR2 addresses while the dynamic IST3 handler remains operational.
+
+The TSS RSP0 value is still the early boot stack and is not yet used because NOVA has no ring-3 entry path, scheduler or context switching. This milestone does not reclaim the early boot stack or provide per-thread/per-CPU stack ownership. PMM/VMM and guard registry operations remain single-CPU.

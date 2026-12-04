@@ -59,6 +59,8 @@ static uint8_t swallow_line_feed;
 static struct nova_kernel_stack guarded_ist_stacks[3];
 static uint8_t guarded_ist_stacks_installed;
 static uint8_t guarded_ist_stacks_ready;
+static struct nova_kernel_stack guarded_runtime_stack;
+static uint8_t keyboard_irq_active;
 
 static inline void outb(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -636,6 +638,49 @@ static void accept_input_char(char c) {
     if ((unsigned char)c >= 32u && (unsigned char)c <= 126u && input_length < sizeof(input_line) - 1u) {
         input_line[input_length++] = c;
         console_putc(c);
+    }
+}
+
+static void kernel_runtime_main(void *context) {
+    (void)context;
+    uint64_t current_rsp = 0;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(current_rsp));
+    if (!guarded_runtime_stack.ready ||
+        current_rsp < guarded_runtime_stack.bottom ||
+        current_rsp >= guarded_runtime_stack.top) {
+        console_write("NOVA FATAL: guarded runtime stack switch verification failed.\n");
+        stop_machine();
+    }
+
+    console_write("Kernel execution stack: switched to guarded runtime stack; active RSP verified.\n");
+    console_write(keyboard_irq_active ?
+        "Input: PS/2 keyboard IOAPIC IRQ1 + COM1 serial.\n" :
+        "Input: PS/2 keyboard polling fallback + COM1 serial.\n");
+    console_write("Security note: early kernel only; do not use as a secure production OS.\n");
+    console_write("Type HELP to see the available commands.\n\n");
+    console_prompt();
+
+    /* The caller enters with IF clear while RSP is being handed over. */
+    __asm__ volatile ("sti" : : : "memory");
+#if defined(NOVA_TEST_RUNTIME_STACK_GUARD_LOW_FAULT)
+    console_write("NOVA RUNTIME STACK GUARD TEST: provoking supervisor write at the active execution stack lower guard.\n");
+    *(volatile uint64_t *)(uintptr_t)guarded_runtime_stack.low_guard =
+        0x4e4f56415253544bull;
+    console_write("NOVA TEST ERROR: lower runtime stack guard access unexpectedly succeeded.\n");
+    stop_machine();
+#elif defined(NOVA_TEST_RUNTIME_STACK_GUARD_HIGH_FAULT)
+    console_write("NOVA RUNTIME STACK GUARD TEST: provoking supervisor write at the active execution stack upper guard.\n");
+    *(volatile uint64_t *)(uintptr_t)guarded_runtime_stack.high_guard =
+        0x4e4f56415253544bull;
+    console_write("NOVA TEST ERROR: upper runtime stack guard access unexpectedly succeeded.\n");
+    stop_machine();
+#endif
+    for (;;) {
+        const int serial_char = nova_serial_read_char();
+        if (serial_char >= 0) accept_input_char((char)serial_char);
+        const char keyboard_char = nova_keyboard_read_char();
+        if (keyboard_char != 0) accept_input_char(keyboard_char);
+        __asm__ volatile ("pause");
     }
 }
 
@@ -1549,16 +1594,16 @@ void kernel_main(void) {
     console_write("NOVA TEST ERROR: lower heap boundary guard access unexpectedly succeeded.\n");
     stop_machine();
 #endif
-    console_write(keyboard_irq_ready ? "Input: PS/2 keyboard IOAPIC IRQ1 + COM1 serial.\n" : "Input: PS/2 keyboard polling fallback + COM1 serial.\n");
-    console_write("Security note: early kernel only; do not use as a secure production OS.\n");
-    console_write("Type HELP to see the available commands.\n\n");
-    console_prompt();
-
-    for (;;) {
-        const int serial_char = nova_serial_read_char();
-        if (serial_char >= 0) accept_input_char((char)serial_char);
-        const char keyboard_char = nova_keyboard_read_char();
-        if (keyboard_char != 0) accept_input_char(keyboard_char);
-        __asm__ volatile ("pause");
+    keyboard_irq_active = (uint8_t)keyboard_irq_ready;
+    if (!nova_kstack_alloc(8u, &guarded_runtime_stack)) {
+        console_write("NOVA FATAL: could not allocate guarded kernel execution stack.\n");
+        stop_machine();
     }
+
+    /* All live mappings and IST stacks are ready; hand off the active RSP. */
+    __asm__ volatile ("cli" : : : "memory");
+    nova_kstack_call_on_stack(guarded_runtime_stack.top,
+                              kernel_runtime_main, NULL);
+    console_write("NOVA FATAL: guarded runtime stack entry unexpectedly returned.\n");
+    stop_machine();
 }
