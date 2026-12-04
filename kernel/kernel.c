@@ -711,7 +711,7 @@ void kernel_main(void) {
                                           acpi_lapic.local_apic_physical_address);
     }
     if (lapic_ready) {
-        console_write("Local APIC: xAPIC MMIO enabled; NOVA has not configured IOAPIC routes.\n");
+        console_write("Local APIC: xAPIC MMIO enabled; local vector and EOI path ready.\n");
     } else {
         struct nova_lapic_summary lapic_report;
         nova_lapic_get_summary(&lapic_report);
@@ -763,6 +763,10 @@ void kernel_main(void) {
 
     int keyboard_prepared = nova_keyboard_prepare();
     int keyboard_irq_ready = 0;
+    int keyboard_override_ready = 0;
+    int keyboard_route_ready = 0;
+    int keyboard_route_unmasked = 0;
+    int keyboard_controller_irq_ready = 0;
     uint32_t keyboard_gsi = 1u;
     uint8_t keyboard_active_low = 0u;
     uint8_t keyboard_level_trigger = 0u;
@@ -771,18 +775,23 @@ void kernel_main(void) {
     struct nova_lapic_summary keyboard_lapic;
     nova_lapic_get_summary(&keyboard_lapic);
 
-    if (keyboard_prepared && ioapic_ready && keyboard_lapic.enabled &&
-        resolve_isa_irq(&keyboard_acpi, 1u, &keyboard_gsi,
-                        &keyboard_active_low, &keyboard_level_trigger) &&
-        nova_ioapic_route_gsi(keyboard_gsi, 0x41u,
-            (uint8_t)keyboard_lapic.apic_id,
-            keyboard_active_low, keyboard_level_trigger)) {
-        /* Unmask only after the vector and destination have been verified. */
-        if (nova_ioapic_set_gsi_mask(keyboard_gsi, 0u) &&
-            nova_keyboard_enable_irq()) {
-            keyboard_irq_ready = 1;
-        } else {
-            (void)nova_ioapic_set_gsi_mask(keyboard_gsi, 1u);
+    if (keyboard_prepared && ioapic_ready && keyboard_lapic.enabled) {
+        keyboard_override_ready = resolve_isa_irq(&keyboard_acpi, 1u,
+            &keyboard_gsi, &keyboard_active_low, &keyboard_level_trigger);
+        if (keyboard_override_ready) {
+            keyboard_route_ready = nova_ioapic_route_gsi(keyboard_gsi, 0x41u,
+                (uint8_t)keyboard_lapic.apic_id,
+                keyboard_active_low, keyboard_level_trigger);
+            if (keyboard_route_ready) {
+                /* Unmask only after the vector and destination have been verified. */
+                keyboard_route_unmasked = nova_ioapic_set_gsi_mask(keyboard_gsi, 0u);
+                if (keyboard_route_unmasked) {
+                    keyboard_controller_irq_ready = nova_keyboard_enable_irq();
+                    keyboard_irq_ready = keyboard_controller_irq_ready;
+                    if (!keyboard_irq_ready)
+                        (void)nova_ioapic_set_gsi_mask(keyboard_gsi, 1u);
+                }
+            }
         }
     }
 
@@ -790,10 +799,22 @@ void kernel_main(void) {
         console_write("PS/2 keyboard: IRQ1 routed through IOAPIC GSI ");
         print_unsigned(keyboard_gsi);
         console_write(" to vector 0x41; APIC EOI enabled.\n");
-    } else if (keyboard_prepared) {
-        console_write("PS/2 keyboard: controller ready; IRQ routing unavailable; polling fallback active.\n");
-    } else {
+    } else if (!keyboard_prepared) {
         console_write("PS/2 keyboard: controller setup failed; polling input will be attempted.\n");
+    } else if (!ioapic_ready) {
+        console_write("PS/2 keyboard: IOAPIC unavailable; polling fallback active.\n");
+    } else if (!keyboard_lapic.enabled) {
+        console_write("PS/2 keyboard: local APIC unavailable; polling fallback active.\n");
+    } else if (!keyboard_override_ready) {
+        console_write("PS/2 keyboard: ACPI ISA IRQ1 override could not be resolved; polling fallback active.\n");
+    } else if (!keyboard_route_ready || !keyboard_route_unmasked) {
+        struct nova_ioapic_summary route_report;
+        nova_ioapic_get_summary(&route_report);
+        console_write("PS/2 keyboard: IOAPIC route setup failed at stage ");
+        print_unsigned(route_report.status);
+        console_write("; polling fallback active.\n");
+    } else if (!keyboard_controller_irq_ready) {
+        console_write("PS/2 keyboard: 8042 controller refused IRQ1 enable; route remasked; polling fallback active.\n");
     }
 
     const int pci_device_count = nova_pci_scan();
