@@ -648,6 +648,197 @@ int nova_vmm_address_space_translate(
                                physical_address, effective_flags);
 }
 
+int nova_vmm_address_space_allocate_user_page(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t flags) {
+    if (!vmm_ready || !nova_vmm_validate_user_mapping(virtual_address, flags) ||
+        ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
+        ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
+         pat_write_through_index == 0xffu))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    struct vmm_address_space_record *record = address_space_record(space);
+    if (record == NULL ||
+        record->user_page_count >= NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES ||
+        address_space_user_page_index(record, virtual_address) !=
+            NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    struct page_table_walk walk;
+    if (!address_space_locate_user_page_tables(
+            record, virtual_address, &walk, 1)) {
+        (void)address_space_reclaim_empty_user_tables(
+            record, &walk, virtual_address);
+        irq_restore(saved_flags);
+        return 0;
+    }
+    if (walk.leaf == NULL || (*walk.leaf & X86_PAGE_PRESENT) != 0u) {
+        (void)address_space_reclaim_empty_user_tables(
+            record, &walk, virtual_address);
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    void *page = nova_pmm_alloc_page();
+    if (page == NULL) {
+        (void)address_space_reclaim_empty_user_tables(
+            record, &walk, virtual_address);
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const uint64_t physical = physical_from_hhdm_pointer(page);
+    if (physical == UINT64_MAX) {
+        (void)nova_pmm_free_page(page);
+        (void)address_space_reclaim_empty_user_tables(
+            record, &walk, virtual_address);
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    uint64_t entry = physical | X86_PAGE_PRESENT | X86_PAGE_USER;
+    if ((flags & NOVA_VMM_WRITE) != 0u) entry |= X86_PAGE_WRITE;
+    if ((flags & NOVA_VMM_CACHE_DISABLE) != 0u)
+        apply_pat_index(&entry, pat_uc_index);
+    else if ((flags & NOVA_VMM_WRITE_THROUGH) != 0u)
+        apply_pat_index(&entry, pat_write_through_index);
+    if ((flags & NOVA_VMM_EXECUTE) == 0u) entry |= X86_PAGE_NX;
+
+    *walk.leaf = entry;
+    __asm__ volatile ("mfence" : : : "memory");
+    invalidate_page(virtual_address);
+
+    record->user_pages[record->user_page_count++] =
+        (struct vmm_user_page_record){virtual_address, physical};
+    ++map_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_protect_user_page(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t flags) {
+    if (!vmm_ready || !nova_vmm_validate_user_mapping(virtual_address, flags) ||
+        ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
+        ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
+         pat_write_through_index == 0xffu))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    struct vmm_address_space_record *record = address_space_record(space);
+    const size_t page_index =
+        address_space_user_page_index(record, virtual_address);
+    if (record == NULL ||
+        page_index == NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    struct page_table_walk walk;
+    if (!address_space_locate_user_page_tables(
+            record, virtual_address, &walk, 0) ||
+        walk.leaf == NULL ||
+        (*walk.leaf & X86_PAGE_PRESENT) == 0u ||
+        (*walk.leaf & physical_address_mask) !=
+            record->user_pages[page_index].physical_address ||
+        (*walk.leaf & X86_PAGE_USER) == 0u) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    uint64_t entry = record->user_pages[page_index].physical_address |
+                     X86_PAGE_PRESENT | X86_PAGE_USER |
+                     (*walk.leaf & (X86_PAGE_ACCESSED | (1ull << 6)));
+    if ((flags & NOVA_VMM_WRITE) != 0u) entry |= X86_PAGE_WRITE;
+    if ((flags & NOVA_VMM_CACHE_DISABLE) != 0u)
+        apply_pat_index(&entry, pat_uc_index);
+    else if ((flags & NOVA_VMM_WRITE_THROUGH) != 0u)
+        apply_pat_index(&entry, pat_write_through_index);
+    if ((flags & NOVA_VMM_EXECUTE) == 0u) entry |= X86_PAGE_NX;
+
+    *walk.leaf = entry;
+    __asm__ volatile ("mfence" : : : "memory");
+    invalidate_page(virtual_address);
+    ++protect_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_unmap_user_page(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address) {
+    if (!vmm_ready || !nova_vmm_validate_user_mapping(
+            virtual_address, NOVA_VMM_USER))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    struct vmm_address_space_record *record = address_space_record(space);
+    const size_t page_index =
+        address_space_user_page_index(record, virtual_address);
+    if (record == NULL ||
+        page_index == NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    const uint64_t owned_physical =
+        record->user_pages[page_index].physical_address;
+    struct page_table_walk walk;
+    const int walked = address_space_locate_user_page_tables(
+        record, virtual_address, &walk, 0);
+    if (!walked) {
+        volatile uint64_t *root = table_from_physical(record->root_physical);
+        /*
+         * A missing user root branch is only recoverable when the whole user
+         * slot is already empty; otherwise ownership and translation diverged.
+         */
+        if (root == NULL || root[NOVA_VMM_USER_PML4_INDEX] != 0u ||
+            record->user_table_count != 0u) {
+            record->quarantined = 1u;
+            irq_restore(saved_flags);
+            return 0;
+        }
+    } else {
+        if (walk.leaf == NULL) {
+            record->quarantined = 1u;
+            irq_restore(saved_flags);
+            return 0;
+        }
+        if ((*walk.leaf & X86_PAGE_PRESENT) != 0u) {
+            if ((*walk.leaf & physical_address_mask) != owned_physical ||
+                (*walk.leaf & X86_PAGE_USER) == 0u) {
+                record->quarantined = 1u;
+                irq_restore(saved_flags);
+                return 0;
+            }
+            *walk.leaf = 0u;
+            __asm__ volatile ("mfence" : : : "memory");
+            invalidate_page(virtual_address);
+        }
+    }
+
+    void *page = page_from_physical(owned_physical);
+    if (page == NULL || !nova_pmm_free_page(page)) {
+        /* Keep the ownership record so a later cleanup attempt can retry. */
+        irq_restore(saved_flags);
+        return 0;
+    }
+    address_space_remove_user_page_record(record, page_index);
+
+    if (walked &&
+        !address_space_reclaim_empty_user_tables(
+            record, &walk, virtual_address)) {
+        record->quarantined = 1u;
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    ++unmap_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
 int nova_vmm_address_space_activate(
     const struct nova_vmm_address_space *space) {
     if (!address_space_handle_valid(space) ||
