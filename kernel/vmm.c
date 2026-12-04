@@ -584,6 +584,118 @@ static void address_space_remove_user_page_record(
         (struct vmm_user_page_record){0};
 }
 
+static int address_space_validate_user_tree(
+    const struct vmm_address_space_record *record,
+    volatile uint64_t *root) {
+    if (record == NULL || root == NULL ||
+        record->user_page_count > NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES ||
+        record->user_table_count > NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+        return 0;
+
+    const uint64_t root_entry = root[NOVA_VMM_USER_PML4_INDEX];
+    if (root_entry == 0u)
+        return record->user_page_count == 0u &&
+               record->user_table_count == 0u;
+
+    if ((root_entry & (X86_PAGE_PRESENT | X86_PAGE_USER | X86_PAGE_WRITE)) !=
+            (X86_PAGE_PRESENT | X86_PAGE_USER | X86_PAGE_WRITE) ||
+        (root_entry & (X86_PAGE_LARGE | X86_PAGE_NX)) != 0u)
+        return 0;
+
+    uint8_t seen_tables[NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES] = {0};
+    size_t visited_tables = 0u;
+    size_t visited_pages = 0u;
+    const uint64_t pdpt_physical = root_entry & physical_address_mask;
+    const size_t pdpt_owner =
+        address_space_user_table_index(record, pdpt_physical);
+    if (pdpt_owner == NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES)
+        return 0;
+    seen_tables[pdpt_owner] = 1u;
+    ++visited_tables;
+
+    volatile uint64_t *pdpt = table_from_physical(pdpt_physical);
+    if (pdpt == NULL) return 0;
+
+    for (size_t i = 0; i < 512u; ++i) {
+        const uint64_t pdpt_entry = pdpt[i];
+        if ((pdpt_entry & X86_PAGE_PRESENT) == 0u) {
+            if (pdpt_entry != 0u) return 0;
+            continue;
+        }
+        if ((pdpt_entry & (X86_PAGE_USER | X86_PAGE_WRITE)) !=
+                (X86_PAGE_USER | X86_PAGE_WRITE) ||
+            (pdpt_entry & (X86_PAGE_LARGE | X86_PAGE_NX)) != 0u)
+            return 0;
+
+        const uint64_t pd_physical = pdpt_entry & physical_address_mask;
+        const size_t pd_owner =
+            address_space_user_table_index(record, pd_physical);
+        if (pd_owner == NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES ||
+            seen_tables[pd_owner] != 0u)
+            return 0;
+        seen_tables[pd_owner] = 1u;
+        ++visited_tables;
+
+        volatile uint64_t *pd = table_from_physical(pd_physical);
+        if (pd == NULL) return 0;
+        for (size_t j = 0; j < 512u; ++j) {
+            const uint64_t pd_entry = pd[j];
+            if ((pd_entry & X86_PAGE_PRESENT) == 0u) {
+                if (pd_entry != 0u) return 0;
+                continue;
+            }
+            if ((pd_entry & (X86_PAGE_USER | X86_PAGE_WRITE)) !=
+                    (X86_PAGE_USER | X86_PAGE_WRITE) ||
+                (pd_entry & (X86_PAGE_LARGE | X86_PAGE_NX)) != 0u)
+                return 0;
+
+            const uint64_t pt_physical = pd_entry & physical_address_mask;
+            const size_t pt_owner =
+                address_space_user_table_index(record, pt_physical);
+            if (pt_owner == NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES ||
+                seen_tables[pt_owner] != 0u)
+                return 0;
+            seen_tables[pt_owner] = 1u;
+            ++visited_tables;
+
+            volatile uint64_t *pt = table_from_physical(pt_physical);
+            if (pt == NULL) return 0;
+            for (size_t k = 0; k < 512u; ++k) {
+                const uint64_t pte = pt[k];
+                if ((pte & X86_PAGE_PRESENT) == 0u) {
+                    if (pte != 0u) return 0;
+                    continue;
+                }
+                if ((pte & X86_PAGE_USER) == 0u ||
+                    ((pte & X86_PAGE_WRITE) != 0u &&
+                     (pte & X86_PAGE_NX) == 0u))
+                    return 0;
+
+                const uint64_t virtual_address =
+                    NOVA_VMM_USER_BASE |
+                    ((uint64_t)i << 30) |
+                    ((uint64_t)j << 21) |
+                    ((uint64_t)k << 12);
+                const size_t page_index =
+                    address_space_user_page_index(record, virtual_address);
+                if (page_index == NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES ||
+                    record->user_pages[page_index].physical_address !=
+                        (pte & physical_address_mask))
+                    return 0;
+                ++visited_pages;
+            }
+        }
+    }
+
+    if (visited_tables != record->user_table_count ||
+        visited_pages != record->user_page_count)
+        return 0;
+    for (size_t i = 0; i < record->user_table_count; ++i) {
+        if (seen_tables[i] == 0u) return 0;
+    }
+    return 1;
+}
+
 int nova_vmm_address_space_create(struct nova_vmm_address_space *space) {
     if (!vmm_ready || space == NULL || space->ready ||
         root_physical != kernel_root_physical ||
@@ -848,23 +960,9 @@ int nova_vmm_address_space_activate(
     const struct vmm_address_space_record *record =
         address_space_record(space);
     volatile uint64_t *new_root = table_from_physical(space->root_physical);
-    if (record == NULL || new_root == NULL)
+    if (record == NULL || new_root == NULL ||
+        !address_space_validate_user_tree(record, new_root))
         return 0;
-
-    const uint64_t user_entry = new_root[NOVA_VMM_USER_PML4_INDEX];
-    if (user_entry == 0u) {
-        if (record->user_page_count != 0u ||
-            record->user_table_count != 0u)
-            return 0;
-    } else if ((user_entry & (X86_PAGE_PRESENT | X86_PAGE_USER |
-                             X86_PAGE_WRITE)) !=
-                    (X86_PAGE_PRESENT | X86_PAGE_USER | X86_PAGE_WRITE) ||
-               (user_entry & X86_PAGE_LARGE) != 0u ||
-               address_space_user_table_index(
-                   record, user_entry & physical_address_mask) ==
-                   NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES) {
-        return 0;
-    }
 
     const uint64_t saved_flags = irq_save();
     root_table = new_root;
