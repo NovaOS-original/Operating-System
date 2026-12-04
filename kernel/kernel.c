@@ -1675,8 +1675,8 @@ void kernel_main(void) {
     /* The self-test initializes the scheduler before creating worker contexts. */
     const int thread_probe_ok = nova_thread_self_test();
     console_write(thread_probe_ok ?
-        "Kernel threads: two guarded stacks cooperatively switched, yielded and completed.\\n" :
-        "Kernel threads: cooperative context-switch verification failed or unavailable.\\n");
+        "Kernel threads: two guarded stacks cooperatively switched, yielded and completed.\n" :
+        "Kernel threads: cooperative context-switch verification failed or unavailable.\n");
     if (!thread_probe_ok) stop_machine();
 
     keyboard_irq_active = (uint8_t)keyboard_irq_ready;
