@@ -1953,7 +1953,7 @@ void kernel_main(void) {
     console_write("TSS RSP0: dedicated guarded entry stack installed; distinct from live runtime stack and read-back verified.\n");
     const int address_space_probe_ok =
         verify_vmm_address_space_root_lifecycle();
-    console_write(address_space_probe_ok ? "Virtual-memory manager: cloned roots, zero-filled user pages, USER/NX/W^X permissions, per-space unmap, private table reclamation and CR3 switch/restore verified.\\n" : "Virtual-memory manager: address-space root lifecycle verification failed or unavailable.\\n");
+    console_write(address_space_probe_ok ? "Virtual-memory manager: cloned roots, zero-filled user pages, 64-page bound, USER/NX/W^X protection, private unmap/reclamation and CR3 switch/restore verified.\\n" : "Virtual-memory manager: address-space root lifecycle verification failed or unavailable.\\n");
 
     /* All live mappings and TSS stacks are ready; hand off the active RSP. */
     __asm__ volatile ("cli" : : : "memory");
