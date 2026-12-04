@@ -38,7 +38,7 @@ jobs:
              grep -q "Virtual-memory mapper: empty VMM-owned page-table levels reclaimed on final sibling unmap" build/qemu-serial.log && \
              grep -q "Virtual-memory mapper: per-page protection updates verified; W+X rejected" build/qemu-serial.log && \
              grep -q "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released" build/qemu-serial.log && \
-
+             grep -q "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
