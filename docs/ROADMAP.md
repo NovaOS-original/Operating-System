@@ -42,7 +42,7 @@
 - [x] Add a page-backed kernel-stack allocator with unmapped low/high guards, bounded slots and rollback/reuse checks; host/QEMU validate guard faults and supervisor NX mappings
 - [x] Switch the normal shell/input execution loop from the early boot stack to a guarded runtime kernel stack; QEMU verifies active RSP and faults on both live stack boundaries
 - [x] Replace active TSS IST1/IST2/IST3 with three guarded page-backed stacks after PMM/VMM initialization; QEMU verifies TSS read-back, QMP NMI/IST2 delivery, and page-fault/double-fault guard behavior
-- [ ] Add a guard to the fixed Limine entry stack; connect stack ownership to scheduler/context-switching and per-CPU stacks, then complete the existing page-table audit
+- [ ] Add a guard to the fixed Limine entry stack; extend thread-owned stacks to preemptive/per-CPU scheduling and complete the existing page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
 - [ ] Fault-safe copy between kernel and future user address spaces
 
