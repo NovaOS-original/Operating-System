@@ -6,14 +6,14 @@ NOVA OS is an independent operating-system research project. Its current impleme
 
 - x86_64 ELF kernel with hybrid Limine BIOS/UEFI ISO, framebuffer console and PS/2/serial input
 - Kernel GDT/TSS, IDT, dedicated IST stacks, exception diagnostics and 100 Hz PIT reference timer
-- Bitmap-backed physical page allocator, four-level page mapper with owned-table reclamation, per-page protection updates and reserved guard-page slots, and a 16 MiB kernel heap with low/high boundary guards
+- Bitmap-backed physical page allocator, four-level page mapper with owned-table reclamation, per-page protection updates and reserved guard-page slots, a 16 MiB heap with low/high guards, and a page-backed dynamic kernel-stack allocator with low/high guards
 - NXE, CR0.WP, W+X checks and active PAT-derived UC/WT memory types
 - Validated ACPI RSDP/SDT and MADT topology discovery, including IOAPIC and ISA IRQ override records
 - Read-only PCI configuration mechanism #1 enumeration
 - Local xAPIC MMIO initialization, spurious-vector handling, and a PIT-calibrated 100 Hz periodic local APIC timer on vector 0x40
 - IOAPIC UC MMIO discovery and validation; all redirection entries start masked, and only the PS/2 keyboard IRQ1 route is enabled
 - First routed PS/2 keyboard interrupt: ACPI-resolved IRQ1/GSI to vector 0x41, bounded scan-code queue and local APIC EOI
-- Host-side policy tests, QEMU BIOS boot, page-fault IST3 and double-fault IST1 checks, QMP keyboard-input test, shared page-table reclamation, protection updates, guard-registry exhaustion/reuse, generic guard faults, and lower/upper kernel-heap boundary fault tests
+- Host-side policy tests, QEMU BIOS boot, page-fault IST3 and double-fault IST1 checks, QMP keyboard-input test, shared page-table reclamation, protection updates, guard-registry exhaustion/reuse, generic guard faults, lower/upper heap boundary faults, guarded kernel-stack allocation/reuse and lower/upper stack-guard fault tests
 
 The APIC timer is a local timer source. The keyboard is the first device interrupt routed through the IOAPIC; NOVA enables only IRQ1 and keeps all other device routes masked. The controller command byte is verified while the IOAPIC route is still masked, before route unmasking. QEMU CI verifies the keyboard path and the page-fault/double-fault IST handlers. The PIT remains active as the calibration reference and fallback. Mouse, storage, display, network and other device interrupts, PCIe ECAM, IPI/SMP, filesystems, USB, userspace, application compatibility and desktop remain future work.
 
@@ -42,4 +42,4 @@ The `lapic` report includes local timer calibration and status. The `ioapic` rep
 
 ## Compatibility and security
 
-Only x86_64 is currently built. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not yet natively executable. The VMM currently manages one address space on one CPU. The heap arena has low/high guard pages; the boot stack and future thread stacks do not yet have guards. Multi-process address spaces and SMP-safe mapping/protection/guard operations and TLB shootdowns are not implemented. The kernel is an early research OS, not hardened software and not suitable for sensitive workloads.
+Only x86_64 is currently built. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not yet natively executable. The VMM currently manages one address space on one CPU. The heap arena and the new dynamic kernel-stack allocator use low/high guard pages. The fixed boot stack and static TSS IST stacks are not yet guard-backed, and there is no scheduler or stack-switching implementation. Multi-process address spaces and SMP-safe mapping/protection/guard operations and TLB shootdowns are not implemented. The kernel is an early research OS, not hardened software and not suitable for sensitive workloads.
