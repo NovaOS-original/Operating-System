@@ -69,3 +69,14 @@ The 256-slot unmapped guard registry now uses a standalone pure policy module sh
 Host tests cover null pointers, zero capacity, page zero, unaligned and non-canonical addresses, duplicate requests while spare capacity remains, filling every slot, rejecting the next request, rejecting release of missing/invalid entries, release and reuse, and a valid high-canonical address.
 
 The QEMU normal boot probe starts with the two permanent heap boundary guards, fills all remaining slots to exactly 256, verifies that a duplicate request and the next overflow address are rejected, releases every temporary reservation, and verifies the registry returns to its original count. The boot smoke test requires the guard-registry verification marker. This is still a single-CPU registry protected by local interrupt disable; SMP synchronization is not implemented.
+
+
+## M3 — Guarded page-backed kernel stacks
+
+A bounded x86_64 kernel-stack allocator now assigns each stack a fixed virtual slot in a dedicated high-canonical arena. Each slot contains an unmapped lower guard, between one and sixteen writable/NX supervisor stack pages, and an unmapped upper guard. Stack tops are page-aligned and suitable for later architecture-specific context setup; this milestone does not yet switch execution to these stacks.
+
+Allocation reserves both guards before mapping frames. If construction fails, mapped pages are removed and frames returned; slots are quarantined rather than reused when rollback cannot prove ownership is restored. Free validates every frame translation and permission before unmapping, restores mappings/guards on recoverable failures, rejects stale handles, and only returns a slot to the allocator after complete release. The implementation uses the current VMM/PMM locking model and is not SMP-safe.
+
+Host tests verify slot bounds, maximum stack size, canonical page alignment and isolation. The normal QEMU boot allocates a four-page stack, verifies zero-filled memory at both ends of every page, checks supervisor writable/NX translations, checks that guards reject mapping, frees and reuses the slot with a fresh generation, and requires guard counts to return to baseline. Separate fault-injection ISOs write to each guard; CI requires a not-present supervisor write #PF with the exact CR2 address on IST3.
+
+The fixed 64 KiB Limine entry stack and the static TSS IST1/IST2/IST3 exception stacks are not converted in this milestone. No scheduler, thread creation, stack switching, per-CPU stacks or SMP locking is implemented yet.
