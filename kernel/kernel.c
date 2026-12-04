@@ -60,6 +60,7 @@ static struct nova_kernel_stack guarded_ist_stacks[3];
 static uint8_t guarded_ist_stacks_installed;
 static uint8_t guarded_ist_stacks_ready;
 static struct nova_kernel_stack guarded_runtime_stack;
+static struct nova_kernel_stack guarded_rsp0_stack;
 static uint8_t keyboard_irq_active;
 
 static inline void outb(uint16_t port, uint8_t value) {
@@ -682,6 +683,33 @@ static void kernel_runtime_main(void *context) {
         if (keyboard_char != 0) accept_input_char(keyboard_char);
         __asm__ volatile ("pause");
     }
+}
+
+static int verify_guarded_rsp0_stack(
+    const struct nova_kernel_stack *entry_stack,
+    const struct nova_kernel_stack *execution_stack) {
+    if (entry_stack == NULL || execution_stack == NULL ||
+        !entry_stack->ready || !execution_stack->ready ||
+        entry_stack->top == execution_stack->top ||
+        !(entry_stack->top <= execution_stack->bottom ||
+          execution_stack->top <= entry_stack->bottom))
+        return 0;
+
+    uint64_t physical = 0;
+    if (nova_vmm_translate(entry_stack->low_guard, &physical, NULL) ||
+        nova_vmm_translate(entry_stack->high_guard, &physical, NULL))
+        return 0;
+
+    for (uint32_t i = 0; i < entry_stack->page_count; ++i) {
+        const uint64_t address =
+            entry_stack->bottom + (uint64_t)i * NOVA_PAGE_SIZE;
+        uint64_t flags = 0;
+        if (!nova_vmm_translate(address, &physical, &flags) ||
+            (flags & NOVA_VMM_WRITE) == 0u ||
+            (flags & (NOVA_VMM_USER | NOVA_VMM_EXECUTE)) != 0u)
+            return 0;
+    }
+    return 1;
 }
 
 static int verify_vmm_guard_registry_capacity(void) {
@@ -1601,22 +1629,40 @@ void kernel_main(void) {
     }
 
     /*
-     * RSP0 is not exercised until a future ring-3 entry path exists, but it
-     * must already name the guarded stack that will receive CPL0 transitions.
+     * Keep the future CPL3-to-CPL0 entry stack separate from the kernel stack
+     * that is currently executing. A user interrupt must not overwrite the
+     * suspended shell call frames on guarded_runtime_stack.
      */
-    if (!nova_gdt_update_rsp0_stack(guarded_runtime_stack.top)) {
+    if (!nova_kstack_alloc(8u, &guarded_rsp0_stack)) {
+        (void)nova_kstack_free(&guarded_runtime_stack);
+        console_write("NOVA FATAL: could not allocate dedicated guarded TSS RSP0 stack.\n");
+        stop_machine();
+    }
+    if (!verify_guarded_rsp0_stack(&guarded_rsp0_stack,
+                                   &guarded_runtime_stack) ||
+        !nova_gdt_validate_stack_roles(
+            guarded_rsp0_stack.top, guarded_runtime_stack.top,
+            guarded_ist_stacks[0].top, guarded_ist_stacks[1].top,
+            guarded_ist_stacks[2].top)) {
+        (void)nova_kstack_free(&guarded_rsp0_stack);
+        (void)nova_kstack_free(&guarded_runtime_stack);
+        console_write("NOVA FATAL: TSS entry and execution stack isolation failed.\n");
+        stop_machine();
+    }
+    if (!nova_gdt_update_rsp0_stack(guarded_rsp0_stack.top)) {
+        (void)nova_kstack_free(&guarded_rsp0_stack);
         (void)nova_kstack_free(&guarded_runtime_stack);
         console_write("NOVA FATAL: could not update guarded TSS RSP0.\n");
         stop_machine();
     }
     uint64_t rsp0_readback = 0;
     if (!nova_gdt_get_rsp0_stack(&rsp0_readback) ||
-        rsp0_readback != guarded_runtime_stack.top) {
+        rsp0_readback != guarded_rsp0_stack.top) {
         /* Keep the stack allocated if the TSS may already reference it. */
-        console_write("NOVA FATAL: TSS RSP0 read-back did not match guarded runtime stack.\n");
+        console_write("NOVA FATAL: TSS RSP0 read-back did not match dedicated guarded stack.\n");
         stop_machine();
     }
-    console_write("TSS RSP0: guarded runtime stack installed and read-back verified.\n");
+    console_write("TSS RSP0: dedicated guarded entry stack installed; distinct from live runtime stack and read-back verified.\n");
 
     /* All live mappings and TSS stacks are ready; hand off the active RSP. */
     __asm__ volatile ("cli" : : : "memory");
