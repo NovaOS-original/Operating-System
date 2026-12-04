@@ -28,10 +28,20 @@ static uint64_t physical_address_mask;
 static uint64_t root_physical;
 static uint64_t kernel_root_physical;
 static volatile uint64_t *root_table;
+struct vmm_user_page_record {
+    uint64_t virtual_address;
+    uint64_t physical_address;
+};
+
 struct vmm_address_space_record {
     uint64_t root_physical;
     uint64_t generation;
+    uint64_t user_table_physical[NOVA_VMM_ADDRESS_SPACE_MAX_USER_TABLES];
+    struct vmm_user_page_record user_pages[NOVA_VMM_ADDRESS_SPACE_MAX_USER_PAGES];
+    size_t user_table_count;
+    size_t user_page_count;
     uint8_t ready;
+    uint8_t quarantined;
 };
 static struct vmm_address_space_record address_space_records[NOVA_VMM_ADDRESS_SPACE_CAPACITY];
 static uint64_t next_address_space_generation = 1u;
@@ -363,18 +373,25 @@ int nova_vmm_init(uint64_t offset) {
     return 1;
 }
 
-static int address_space_handle_valid(
+static struct vmm_address_space_record *address_space_record(
     const struct nova_vmm_address_space *space) {
     if (!vmm_ready || space == NULL || !space->ready ||
         space->slot >= NOVA_VMM_ADDRESS_SPACE_CAPACITY ||
         space->root_physical == 0u || space->generation == 0u)
-        return 0;
+        return NULL;
 
-    const struct vmm_address_space_record *record =
+    struct vmm_address_space_record *record =
         &address_space_records[space->slot];
-    return record->ready &&
-           record->root_physical == space->root_physical &&
-           record->generation == space->generation;
+    if (!record->ready || record->quarantined ||
+        record->root_physical != space->root_physical ||
+        record->generation != space->generation)
+        return NULL;
+    return record;
+}
+
+static int address_space_handle_valid(
+    const struct nova_vmm_address_space *space) {
+    return address_space_record(space) != NULL;
 }
 
 int nova_vmm_address_space_create(struct nova_vmm_address_space *space) {
