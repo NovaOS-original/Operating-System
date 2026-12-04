@@ -792,8 +792,24 @@ void kernel_main(void) {
             }
         }
 
-        /* Clean up any test page that was not mapped or not released above.
-           Never return a frame to PMM while a live mapping may still reference it. */
+        /* Roll back partially completed probes, but never free a frame while
+           a live translation may still reference it. */
+        if (test_page_mapped) {
+            uint64_t removed = 0;
+            if (nova_vmm_unmap(vmm_test_virtual, &removed) &&
+                removed == test_physical) {
+                test_page_mapped = 0;
+                test_page_released = nova_pmm_free_page(test_page);
+            }
+        }
+        if (sibling_page_mapped) {
+            uint64_t removed = 0;
+            if (nova_vmm_unmap(vmm_test_virtual_sibling, &removed) &&
+                removed == sibling_physical) {
+                sibling_page_mapped = 0;
+                sibling_page_released = nova_pmm_free_page(sibling_page);
+            }
+        }
         if (!test_page_mapped && !test_page_released && test_page != NULL)
             (void)nova_pmm_free_page(test_page);
         if (!sibling_page_mapped && !sibling_page_released && sibling_page != NULL)
