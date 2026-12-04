@@ -41,7 +41,7 @@ jobs:
              grep -q "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
-             grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \\
+             grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
              grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
