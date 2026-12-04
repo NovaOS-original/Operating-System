@@ -1624,8 +1624,8 @@ void kernel_main(void) {
     console_write("NOVA TEST ERROR: lower heap boundary guard access unexpectedly succeeded.\n");
     stop_machine();
 #endif
-    const int thread_probe_ok = nova_thread_init() &&
-                                nova_thread_self_test();
+    /* The self-test initializes the subsystem before creating workers. */
+    const int thread_probe_ok = nova_thread_self_test();
     console_write(thread_probe_ok ?
         "Kernel threads: two guarded stacks cooperatively switched, yielded and completed.\n" :
         "Kernel threads: cooperative context-switch verification failed or unavailable.\n");
