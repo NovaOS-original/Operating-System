@@ -34,7 +34,8 @@
 - [x] Reject APIC MMIO when the existing HHDM alias has a conflicting cache type
 - [x] Bounded page-backed kernel heap with alignment, split/coalesce and growth
 - [x] Reclaim empty VMM-owned intermediate page-table pages after the final mapping is removed; QEMU verifies sibling retention and final reclamation
-- [ ] Independent virtual address-space lifecycle and page-table reclamation across multiple address spaces
+- [x] Reserve a dedicated 512 GiB user PML4 aperture; kernel-only VMM map/protect/unmap/guard APIs reject it, and host/QEMU verify W^X and user/kernel mapping policy
+- [ ] Independent virtual address-space lifecycle, per-space mapping APIs and page-table reclamation across multiple address spaces
 - [x] Per-page 4 KiB mapping protection updates for write/user/execute/PAT flags; reject W+X and verify downgrade/restore in QEMU
 - [x] Bounded 256-slot unmapped guard-page reservations that reject VMM mappings until explicitly released; QEMU verifies a write causes #PF at the reserved CR2 address
 - [x] Reserve unmapped low/high boundary guard pages around the bounded 16 MiB kernel heap; QEMU verifies both mappings are blocked and supervisor writes fault on IST3 at both boundaries
