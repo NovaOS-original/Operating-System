@@ -36,7 +36,8 @@
 - [x] Reclaim empty VMM-owned intermediate page-table pages after the final mapping is removed; QEMU verifies sibling retention and final reclamation
 - [x] Reserve a dedicated 512 GiB user PML4 aperture; kernel-only VMM map/protect/unmap/guard APIs reject it, and host/QEMU verify W^X and user/kernel mapping policy
 - [x] Add a bounded empty address-space root lifecycle: clone supervisor root entries, keep the user PML4 slot empty, translate shared kernel mappings, switch CR3, restore the kernel root and reclaim the clone; QEMU verifies the live kernel stack across the switch
-- [ ] Add per-space user map/unmap/protect, user frame ownership, reclamation of user page-table branches and isolation tests with distinct user mappings
+- [x] Add bounded per-space user-page allocation/unmap/protect inside the reserved aperture; PMM owns zero-filled frames, USER/NX/W^X is enforced, and empty private page-table branches are reclaimed; QEMU verifies distinct roots and permissions
+- [ ] Add ELF/user code loading, copy-in/copy-out fault safety, ring-3 transition and process isolation tests with separate user mappings
 - [x] Per-page 4 KiB mapping protection updates for write/user/execute/PAT flags; reject W+X and verify downgrade/restore in QEMU
 - [x] Bounded 256-slot unmapped guard-page reservations that reject VMM mappings until explicitly released; QEMU verifies a write causes #PF at the reserved CR2 address
 - [x] Reserve unmapped low/high boundary guard pages around the bounded 16 MiB kernel heap; QEMU verifies both mappings are blocked and supervisor writes fault on IST3 at both boundaries
