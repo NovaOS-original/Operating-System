@@ -41,6 +41,7 @@
 - [x] Host-side and QEMU tests cover guard registry invalid addresses, duplicate rejection, 256-slot exhaustion, release and slot reuse
 - [x] Add a page-backed kernel-stack allocator with unmapped low/high guards, bounded slots and rollback/reuse checks; host/QEMU validate guard faults and supervisor NX mappings
 - [x] Switch the normal shell/input execution loop from the early boot stack to a guarded runtime kernel stack; QEMU verifies active RSP and faults on both live stack boundaries
+- [x] Allocate a separate guarded supervisor/NX stack for TSS.RSP0, distinct from the live execution stack and all IST stacks; validate mapping/guard isolation, verify TSS read-back and fault both RSP0 guard boundaries in QEMU
 - [x] Replace active TSS IST1/IST2/IST3 with three guarded page-backed stacks after PMM/VMM initialization; QEMU verifies TSS read-back, QMP NMI/IST2 delivery, and page-fault/double-fault guard behavior
 - [ ] Add a guard to the fixed Limine entry stack; connect stack ownership to scheduler/context-switching and per-CPU stacks, then complete the existing page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
