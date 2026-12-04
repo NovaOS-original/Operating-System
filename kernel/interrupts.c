@@ -175,6 +175,32 @@ void nova_interrupt_dispatch(struct interrupt_frame *frame) {
     outb(0x20, 0x20);
 }
 
+/*
+ * CI-only fault escalation probe. Clearing the #PF gate's present bit causes
+ * the deliberate unmapped write below to raise #PF; delivery then raises #NP
+ * because the #PF gate is not present. The page-fault/contributory pair must
+ * escalate to #DF, whose gate selects the dedicated IST1 stack.
+ */
+__attribute__((noreturn))
+void nova_interrupt_test_double_fault(void) {
+    volatile struct idt_entry *page_fault_gate = &idt[14];
+    const uint8_t original_attributes = page_fault_gate->attributes;
+    if ((original_attributes & 0x80u) == 0u) {
+        nova_serial_write("NOVA TEST ERROR: page-fault IDT gate was already non-present.\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    nova_serial_write("Double-fault test: making the #PF gate non-present, then provoking #PF.\n");
+    page_fault_gate->attributes = (uint8_t)(original_attributes & (uint8_t)~0x80u);
+    __asm__ volatile ("mfence" : : : "memory");
+
+    *(volatile uint64_t *)(uintptr_t)0x0000600000000000ull =
+        0x4e4f564144464155ull;
+
+    nova_serial_write("NOVA TEST ERROR: expected double fault did not occur.\n");
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
 void nova_interrupt_init(void) {
     __asm__ volatile ("cli" : : : "memory");
 

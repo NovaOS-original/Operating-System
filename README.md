@@ -11,11 +11,11 @@ NOVA OS is an independent operating-system research project. Its current impleme
 - Validated ACPI RSDP/SDT and MADT topology discovery, including IOAPIC and ISA IRQ override records
 - Read-only PCI configuration mechanism #1 enumeration
 - Local xAPIC MMIO initialization, spurious-vector handling, and a PIT-calibrated 100 Hz periodic local APIC timer on vector 0x40
-- IOAPIC UC MMIO discovery and validation, with all redirection entries masked; no device route is unmasked
+- IOAPIC UC MMIO discovery and validation; all redirection entries start masked, and only the PS/2 keyboard IRQ1 route is enabled
 - First routed PS/2 keyboard interrupt: ACPI-resolved IRQ1/GSI to vector 0x41, bounded scan-code queue and local APIC EOI
-- Host-side policy tests, QEMU BIOS boot/fault-injection checks and QMP keyboard-input test
+- Host-side policy tests, QEMU BIOS boot, page-fault IST3 and double-fault IST1 checks, plus QMP keyboard-input test
 
-The APIC timer is a local timer source. The keyboard is the first device interrupt routed through the IOAPIC; NOVA enables only IRQ1 and keeps all other device routes masked. The PIT remains active as the calibration reference and fallback. Mouse, storage, display, network and other device interrupts, PCIe ECAM, IPI/SMP, filesystems, USB, userspace, application compatibility and desktop remain future work.
+The APIC timer is a local timer source. The keyboard is the first device interrupt routed through the IOAPIC; NOVA enables only IRQ1 and keeps all other device routes masked. The controller command byte is verified while the IOAPIC route is still masked, before route unmasking. QEMU CI verifies the keyboard path and the page-fault/double-fault IST handlers. The PIT remains active as the calibration reference and fallback. Mouse, storage, display, network and other device interrupts, PCIe ECAM, IPI/SMP, filesystems, USB, userspace, application compatibility and desktop remain future work.
 
 ## Build
 

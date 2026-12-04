@@ -19,7 +19,7 @@
 - [x] QEMU page-fault injection test for the IST3 diagnostic path
 - [x] Legacy 8259 PIC remap and PIT timer at 100 Hz
 - [x] QEMU boot-time timer-tick assertion
-- [ ] Dedicated double-fault injection test
+- [x] QEMU double-fault escalation test: non-present #PF gate, #PF→#NP escalation, and #DF captured on IST1
 - [x] First IOAPIC device interrupt: PS/2 keyboard IRQ1 routed to vector 0x41 with local APIC EOI and QMP input verification
 - [ ] Additional device IRQ routing, interrupt-source override cases and SMP interrupt setup
 
@@ -49,7 +49,8 @@
 - [x] IOAPIC GSI-range and overlap validation
 - [x] Every available IOAPIC redirection entry set to masked state, preserving its other route fields
 - [x] PIT-calibrated periodic local APIC timer and dedicated vector 0x40 handler with local APIC EOI
-- [ ] Program validated ISA interrupt-source overrides and select interrupt destinations
+- [x] Resolve PS/2 ISA IRQ1 through its MADT override (or default GSI) and target the current local APIC
+- [ ] Generalize interrupt-source override coverage, destination policy and routing beyond the first keyboard IRQ
 - [ ] Enable and test selected IOAPIC device routes with controlled EOI handling
 - [ ] PCIe ECAM/MCFG support and PCI bridge/resource-tree management
 - [ ] ACPI namespace/AML interpreter and power-management interfaces
