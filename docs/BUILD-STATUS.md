@@ -38,3 +38,14 @@ Page-table pages inherited from Limine or otherwise not present in the VMM regis
 The QEMU boot probe maps two adjacent pages through the same branch. It verifies that unmapping the first page leaves the shared page-table levels intact, the sibling remains accessible, and unmapping the final sibling reclaims the empty VMM-owned levels. The CI boot check requires the explicit reclamation marker. The `vmm` terminal diagnostics report current VMM-owned and cumulatively reclaimed page-table page counts.
 
 This is a single-address-space, single-CPU implementation. It does not yet provide multi-address-space lifecycle management, SMP shootdowns/locking, user-process address-space isolation, guard pages or a complete page-table audit.
+
+
+## M3 — Per-page protection updates and guard reservations
+
+The active VMM can update permissions on an existing 4 KiB leaf mapping with `nova_vmm_protect`. It validates flags using the same W^X and mutually exclusive cache-policy checks as `nova_vmm_map`, updates leaf write/user/NX/PAT bits, promotes ancestor write/user permissions when requested, clears ancestor NX when an executable leaf is requested, fences the update, and invalidates the affected virtual address. Permission downgrades are applied at the leaf so sibling mappings that share intermediate tables are not accidentally downgraded.
+
+A bounded 256-entry guard registry can reserve an aligned canonical virtual page only when it is currently unmapped. While reserved, `nova_vmm_map` refuses to populate the address. The reservation must be explicitly released before the address can be mapped. These guard slots remain unmapped in hardware, so an access naturally raises a page fault; the software registry prevents accidental mapping through the VMM API.
+
+QEMU normal-boot checks verify a mapped page can be made read-only and writable again, the effective permissions update as expected, and W+X is rejected. They also verify guard reservation blocks mapping, duplicate reservation is rejected, release restores normal mapping, and the reservation counter returns to its original value. A separate guard-fault ISO deliberately writes to the reserved address and requires the page-fault handler to report supervisor write access, a not-present fault, the exact CR2 guard address and the dedicated IST3 diagnostic.
+
+The guard mechanism is not yet wired into kernel-stack, heap or thread-stack allocation. The registry and VMM are still single-CPU/single-address-space and require SMP-safe synchronization and TLB shootdowns before multi-core use.
