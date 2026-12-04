@@ -675,6 +675,26 @@ static void kernel_runtime_main(void *context) {
         0x4e4f56415253544bull;
     console_write("NOVA TEST ERROR: upper runtime stack guard access unexpectedly succeeded.\n");
     stop_machine();
+#elif defined(NOVA_TEST_RSP0_GUARD_LOW_FAULT)
+    if (!guarded_rsp0_stack.ready) {
+        console_write("NOVA TEST ERROR: dedicated RSP0 stack is unavailable.\n");
+        stop_machine();
+    }
+    console_write("NOVA RSP0 GUARD TEST: provoking supervisor write at the dedicated TSS RSP0 lower guard.\n");
+    *(volatile uint64_t *)(uintptr_t)guarded_rsp0_stack.low_guard =
+        0x4e4f56415253504full;
+    console_write("NOVA TEST ERROR: lower TSS RSP0 guard access unexpectedly succeeded.\n");
+    stop_machine();
+#elif defined(NOVA_TEST_RSP0_GUARD_HIGH_FAULT)
+    if (!guarded_rsp0_stack.ready) {
+        console_write("NOVA TEST ERROR: dedicated RSP0 stack is unavailable.\n");
+        stop_machine();
+    }
+    console_write("NOVA RSP0 GUARD TEST: provoking supervisor write at the dedicated TSS RSP0 upper guard.\n");
+    *(volatile uint64_t *)(uintptr_t)guarded_rsp0_stack.high_guard =
+        0x4e4f56415253504full;
+    console_write("NOVA TEST ERROR: upper TSS RSP0 guard access unexpectedly succeeded.\n");
+    stop_machine();
 #endif
     for (;;) {
         const int serial_char = nova_serial_read_char();
