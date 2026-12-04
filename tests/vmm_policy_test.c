@@ -47,6 +47,12 @@ int main(void) {
                                               NOVA_VMM_CACHE_DISABLE));
     assert(!nova_vmm_validate_flags(1ull << 20));
 
+    assert(((NOVA_VMM_USER_BASE >> 39) & 0x1ffu) ==
+           NOVA_VMM_USER_PML4_INDEX);
+    assert((((NOVA_VMM_USER_LIMIT - 1u) >> 39) & 0x1ffu) ==
+           NOVA_VMM_USER_PML4_INDEX);
+    assert(NOVA_VMM_USER_LIMIT - NOVA_VMM_USER_BASE ==
+           UINT64_C(0x8000000000));
     assert(nova_vmm_is_user_aperture_address(NOVA_VMM_USER_BASE));
     assert(nova_vmm_is_user_aperture_address(NOVA_VMM_USER_LIMIT - 1u));
     assert(!nova_vmm_is_user_aperture_address(NOVA_VMM_USER_BASE - 0x1000u));
