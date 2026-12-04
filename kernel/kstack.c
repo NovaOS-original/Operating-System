@@ -71,9 +71,10 @@ static void clear_record(struct nova_kstack_record *record) {
 static void rollback_allocation(struct nova_kstack_record *record,
                                 uint32_t mapped_pages,
                                 uint8_t low_guard_reserved,
-                                uint8_t high_guard_reserved) {
+                                uint8_t high_guard_reserved,
+                                uint8_t prior_cleanup_ok) {
     if (record == NULL) return;
-    int cleanup_ok = 1;
+    int cleanup_ok = prior_cleanup_ok != 0u;
 
     while (mapped_pages > 0u) {
         --mapped_pages;
@@ -191,7 +192,7 @@ int nova_kstack_alloc(uint32_t page_count, struct nova_kernel_stack *stack) {
     uint8_t high_guard_reserved = 0u;
 
     if (!nova_vmm_guard_reserve(record->high_guard)) {
-        rollback_allocation(record, 0u, low_guard_reserved, high_guard_reserved);
+        rollback_allocation(record, 0u, low_guard_reserved, high_guard_reserved, 1u);
         irq_restore(saved_flags);
         return 0;
     }
@@ -202,10 +203,11 @@ int nova_kstack_alloc(uint32_t page_count, struct nova_kernel_stack *stack) {
         void *page = nova_pmm_alloc_page();
         uint64_t physical = 0;
         if (page == NULL || !physical_from_page(page, &physical)) {
-            if (page != NULL && !nova_pmm_free_page(page))
-                record->state = NOVA_KSTACK_RECORD_QUARANTINED;
+            const uint8_t current_frame_released =
+                (uint8_t)(page == NULL || nova_pmm_free_page(page));
             rollback_allocation(record, mapped_pages,
-                                low_guard_reserved, high_guard_reserved);
+                                low_guard_reserved, high_guard_reserved,
+                                current_frame_released);
             irq_restore(saved_flags);
             return 0;
         }
@@ -213,10 +215,11 @@ int nova_kstack_alloc(uint32_t page_count, struct nova_kernel_stack *stack) {
         const uint64_t virtual_address =
             record->bottom + (uint64_t)mapped_pages * NOVA_KSTACK_PAGE_SIZE;
         if (!nova_vmm_map(virtual_address, physical, NOVA_VMM_WRITE)) {
-            if (!nova_pmm_free_page(page))
-                record->state = NOVA_KSTACK_RECORD_QUARANTINED;
+            const uint8_t current_frame_released =
+                (uint8_t)nova_pmm_free_page(page);
             rollback_allocation(record, mapped_pages,
-                                low_guard_reserved, high_guard_reserved);
+                                low_guard_reserved, high_guard_reserved,
+                                current_frame_released);
             irq_restore(saved_flags);
             return 0;
         }
