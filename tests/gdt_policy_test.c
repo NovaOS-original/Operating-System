@@ -42,6 +42,21 @@ int main(void) {
         0xfffffe0000005000ull, 0xfffffe0000017000ull,
         0x0000800000000000ull));
 
-    puts("GDT/TSS descriptor, IST assignment and guarded stack handoff policy tests passed.");
+    assert(nova_gdt_validate_rsp0_stack_top(0xfffffe000003f000ull));
+    assert(!nova_gdt_validate_rsp0_stack_top(0u));
+    assert(!nova_gdt_validate_rsp0_stack_top(0xfffffe000003f001ull));
+    assert(!nova_gdt_validate_rsp0_stack_top(0x0000800000000000ull));
+
+    assert(nova_gdt_validate_runtime_stack_tops(
+        0xfffffe000003f000ull, 0xfffffe0000005000ull,
+        0xfffffe0000017000ull, 0xfffffe0000029000ull));
+    assert(!nova_gdt_validate_runtime_stack_tops(
+        0xfffffe0000005000ull, 0xfffffe0000005000ull,
+        0xfffffe0000017000ull, 0xfffffe0000029000ull));
+    assert(!nova_gdt_validate_runtime_stack_tops(
+        0xfffffe000003f001ull, 0xfffffe0000005000ull,
+        0xfffffe0000017000ull, 0xfffffe0000029000ull));
+
+    puts("GDT/TSS descriptor, IST/RSP0 validation and guarded stack handoff policy tests passed.");
     return 0;
 }

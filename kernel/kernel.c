@@ -1600,7 +1600,25 @@ void kernel_main(void) {
         stop_machine();
     }
 
-    /* All live mappings and IST stacks are ready; hand off the active RSP. */
+    /*
+     * RSP0 is not exercised until a future ring-3 entry path exists, but it
+     * must already name the guarded stack that will receive CPL0 transitions.
+     */
+    if (!nova_gdt_update_rsp0_stack(guarded_runtime_stack.top)) {
+        (void)nova_kstack_free(&guarded_runtime_stack);
+        console_write("NOVA FATAL: could not update guarded TSS RSP0.\n");
+        stop_machine();
+    }
+    uint64_t rsp0_readback = 0;
+    if (!nova_gdt_get_rsp0_stack(&rsp0_readback) ||
+        rsp0_readback != guarded_runtime_stack.top) {
+        /* Keep the stack allocated if the TSS may already reference it. */
+        console_write("NOVA FATAL: TSS RSP0 read-back did not match guarded runtime stack.\n");
+        stop_machine();
+    }
+    console_write("TSS RSP0: guarded runtime stack installed and read-back verified.\n");
+
+    /* All live mappings and TSS stacks are ready; hand off the active RSP. */
     __asm__ volatile ("cli" : : : "memory");
     nova_kstack_call_on_stack(guarded_runtime_stack.top,
                               kernel_runtime_main, NULL);

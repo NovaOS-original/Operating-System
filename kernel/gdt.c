@@ -159,3 +159,43 @@ int nova_gdt_get_ist_stacks(uint64_t *ist1_top, uint64_t *ist2_top,
     irq_restore(saved_flags);
     return 1;
 }
+
+
+int nova_gdt_update_rsp0_stack(uint64_t rsp0_top) {
+    if (!gdt_initialized ||
+        !nova_gdt_validate_rsp0_stack_top(rsp0_top))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    const uint8_t saved_cmos_index = cmos_read_index();
+    cmos_write_index((uint8_t)(saved_cmos_index | 0x80u));
+
+    /*
+     * TSS.RSP0 is the future CPL3-to-CPL0 entry stack. Keep NMI and maskable
+     * interrupts masked while switching it away from the early boot stack.
+     * It must not alias one of the dedicated exception IST stacks.
+     */
+    if (!nova_gdt_validate_runtime_stack_tops(
+            rsp0_top, tss.ist1, tss.ist2, tss.ist3)) {
+        cmos_write_index(saved_cmos_index);
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    tss.rsp0 = rsp0_top;
+    __asm__ volatile ("mfence" : : : "memory");
+
+    cmos_write_index(saved_cmos_index);
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_gdt_get_rsp0_stack(uint64_t *rsp0_top) {
+    if (!gdt_initialized || rsp0_top == NULL)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    *rsp0_top = tss.rsp0;
+    irq_restore(saved_flags);
+    return 1;
+}
