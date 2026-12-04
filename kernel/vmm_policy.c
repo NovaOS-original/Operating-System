@@ -39,3 +39,9 @@ int nova_vmm_validate_uncached_alias(int mapped, uint64_t mapped_physical,
         return 0;
     return (effective_flags & NOVA_VMM_CACHE_DISABLE) != 0u;
 }
+
+int nova_vmm_validate_virtual_page(uint64_t address) {
+    return address >= UINT64_C(0x1000) &&
+           (address & UINT64_C(0xfff)) == 0u &&
+           nova_vmm_is_canonical(address);
+}

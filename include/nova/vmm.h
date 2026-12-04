@@ -13,6 +13,8 @@ struct nova_vmm_stats {
     uint64_t root_physical;
     uint64_t map_operations;
     uint64_t unmap_operations;
+    uint64_t protect_operations;
+    uint64_t guard_pages_reserved;
     uint64_t owned_page_table_pages;
     uint64_t reclaimed_page_table_pages;
     uint8_t ready;
@@ -27,11 +29,15 @@ struct nova_vmm_stats {
 int nova_vmm_find_pat_index(uint64_t pat_value, uint8_t memory_type,
                             uint8_t *index_out);
 int nova_vmm_is_canonical(uint64_t virtual_address);
+int nova_vmm_validate_virtual_page(uint64_t virtual_address);
 int nova_vmm_validate_flags(uint64_t flags);
 
 int nova_vmm_init(uint64_t hhdm_offset);
 int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags);
 int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address);
+int nova_vmm_protect(uint64_t virtual_address, uint64_t flags);
+int nova_vmm_guard_reserve(uint64_t virtual_address);
+int nova_vmm_guard_release(uint64_t virtual_address);
 int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
                        uint64_t *effective_flags);
 /* Reject conflicting HHDM aliases of MMIO pages with a different cache type. */
