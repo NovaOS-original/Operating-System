@@ -20,8 +20,8 @@ ISO := $(BUILD)/novaos.iso
 LIMINE_VERSION := 12.9.3
 LIMINE_ROOT := vendor/limine
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
-SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/vmm_guard_policy.c kernel/heap.c kernel/kstack.c kernel/kstack_policy.c kernel/heap_policy.c kernel/gdt_policy.c kernel/acpi.c kernel/acpi_policy.c kernel/pci.c kernel/pci_policy.c kernel/lapic.c kernel/lapic_policy.c kernel/ioapic.c kernel/ioapic_policy.c kernel/ioapic_route_policy.c kernel/keyboard_policy.c
-OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o $(BUILD)/stack_switch.o
+SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/vmm_guard_policy.c kernel/heap.c kernel/kstack.c kernel/kstack_policy.c kernel/thread.c kernel/thread_policy.c kernel/heap_policy.c kernel/gdt_policy.c kernel/acpi.c kernel/acpi_policy.c kernel/pci.c kernel/pci_policy.c kernel/lapic.c kernel/lapic_policy.c kernel/ioapic.c kernel/ioapic_policy.c kernel/ioapic_route_policy.c kernel/keyboard_policy.c
+OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o $(BUILD)/stack_switch.o $(BUILD)/thread_switch.o
 
 .PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso doublefault-test-iso guardfault-test-iso heapguardfault-test-iso heapguardlowfault-test-iso kstackguardlowfault-test-iso kstackguardhighfault-test-iso runtimeguardlowfault-test-iso runtimeguardhighfault-test-iso rsp0guardlowfault-test-iso rsp0guardhighfault-test-iso
 all: iso
@@ -53,6 +53,9 @@ $(BUILD)/gdt.o: kernel/gdt.S | $(BUILD)
 $(BUILD)/stack_switch.o: kernel/stack_switch.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/thread_switch.o: kernel/thread_switch.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/interrupt_controller.o: kernel/interrupts.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -72,6 +75,8 @@ test-host: | $(BUILD)
 	$(BUILD)/vmm-guard-policy-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/kstack_policy.c tests/kstack_policy_test.c -o $(BUILD)/kstack-policy-test
 	$(BUILD)/kstack-policy-test
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/thread_policy.c tests/thread_policy_test.c -o $(BUILD)/thread-policy-test
+	$(BUILD)/thread-policy-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/heap_policy.c tests/heap_policy_test.c -o $(BUILD)/heap-policy-test
 	$(BUILD)/heap-policy-test
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude kernel/gdt_policy.c tests/gdt_policy_test.c -o $(BUILD)/gdt-policy-test
