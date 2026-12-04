@@ -3,12 +3,23 @@
 
 #include <stdint.h>
 
-/* Pure descriptor/IST helpers shared with host-side tests. */
+/* Pure descriptor/IST helpers shared with host-side unit tests. */
 int nova_gdt_pack_tss_descriptor(uint64_t base, uint32_t limit,
                                  uint64_t *low, uint64_t *high);
 uint8_t nova_gdt_ist_for_vector(uint8_t vector);
+int nova_gdt_validate_ist_stack_tops(uint64_t ist1_top, uint64_t ist2_top,
+                                     uint64_t ist3_top);
 
 /* Installs the kernel GDT/TSS and hands over to the matching IDT. */
 int nova_gdt_init(uint64_t idt_base, uint16_t idt_limit);
+
+/*
+ * Atomically hands the active exception stacks to three prepared guarded
+ * kernel stacks. Interrupts and NMIs are masked during the TSS update.
+ */
+int nova_gdt_update_ist_stacks(uint64_t ist1_top, uint64_t ist2_top,
+                               uint64_t ist3_top);
+int nova_gdt_get_ist_stacks(uint64_t *ist1_top, uint64_t *ist2_top,
+                            uint64_t *ist3_top);
 
 #endif
