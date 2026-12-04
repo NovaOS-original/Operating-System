@@ -397,6 +397,14 @@ static void print_keyboard_summary(void) {
     print_unsigned(stats.queue_overflows);
     console_write("; spurious IRQs ");
     print_unsigned(stats.spurious_irqs);
+    console_write("; IRQ setup stage ");
+    print_unsigned(stats.irq_setup_stage);
+    console_write("; 8042 command byte before/write/readback ");
+    print_hex_byte(stats.irq_config_before);
+    console_putc('/');
+    print_hex_byte(stats.irq_config_written);
+    console_putc('/');
+    print_hex_byte(stats.irq_config_after);
     console_write(".\n");
 }
 
@@ -815,6 +823,7 @@ void kernel_main(void) {
         console_write("; polling fallback active.\n");
     } else if (!keyboard_controller_irq_ready) {
         console_write("PS/2 keyboard: 8042 controller refused IRQ1 enable; route remasked; polling fallback active.\n");
+        print_keyboard_summary();
     }
 
     const int pci_device_count = nova_pci_scan();
