@@ -273,7 +273,8 @@ static int locate_page_tables(uint64_t virtual_address,
     return 1;
 }
 
-static void reclaim_empty_owned_tables(struct page_table_walk *walk) {
+static void reclaim_empty_owned_tables(struct page_table_walk *walk,
+                                       uint64_t virtual_address) {
     if (walk == NULL) return;
     for (int level = (int)walk->depth; level > 0; --level) {
         volatile uint64_t *table = walk->tables[level];
@@ -293,9 +294,13 @@ static void reclaim_empty_owned_tables(struct page_table_walk *walk) {
 
         parent[parent_index] = 0;
         __asm__ volatile ("mfence" : : : "memory");
+        /* Flush paging-structure cache entries after detaching this level and
+           before its physical page can be returned to the allocator. */
+        invalidate_page(virtual_address);
         if (!free_owned_table(table)) {
             parent[parent_index] = parent_entry;
             __asm__ volatile ("mfence" : : : "memory");
+            invalidate_page(virtual_address);
             return;
         }
         walk->tables[level] = NULL;
@@ -338,7 +343,7 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
     if (!locate_page_tables(virtual_address, &walk,
                             (flags & NOVA_VMM_USER) != 0, 1) ||
         walk.leaf == NULL) {
-        reclaim_empty_owned_tables(&walk);
+        reclaim_empty_owned_tables(&walk, virtual_address);
         irq_restore(saved_flags);
         return 0;
     }
@@ -380,7 +385,7 @@ int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
     *physical_address = *walk.leaf & physical_address_mask;
     *walk.leaf = 0;
     invalidate_page(virtual_address);
-    reclaim_empty_owned_tables(&walk);
+    reclaim_empty_owned_tables(&walk, virtual_address);
     ++unmap_operations;
     irq_restore(saved_flags);
     return 1;
