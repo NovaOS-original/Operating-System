@@ -673,9 +673,11 @@ int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
     return 1;
 }
 
-int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
-                       uint64_t *effective_flags) {
-    if (!vmm_ready || physical_address == NULL ||
+static int translate_from_root(uint64_t table_root,
+                               uint64_t virtual_address,
+                               uint64_t *physical_address,
+                               uint64_t *effective_flags) {
+    if (!vmm_ready || table_root == 0u || physical_address == NULL ||
         !nova_vmm_is_canonical(virtual_address))
         return 0;
 
@@ -685,7 +687,8 @@ int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
         (uint16_t)((virtual_address >> 21) & 0x1ffu),
         (uint16_t)((virtual_address >> 12) & 0x1ffu)
     };
-    volatile uint64_t *table = root_table;
+    volatile uint64_t *table = table_from_physical(table_root);
+    if (table == NULL) return 0;
     int writable = 1, user = 1, executable = 1;
     uint8_t leaf_pat_index = 0;
 
@@ -740,6 +743,12 @@ done:
         *effective_flags = flags;
     }
     return 1;
+}
+
+int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
+                       uint64_t *effective_flags) {
+    return translate_from_root(root_physical, virtual_address,
+                               physical_address, effective_flags);
 }
 
 int nova_vmm_uncached_alias_safe(uint64_t physical_address) {
