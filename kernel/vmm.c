@@ -9,6 +9,7 @@
 #define X86_PAGE_USER    (1ull << 2)
 #define X86_PAGE_PWT     (1ull << 3)
 #define X86_PAGE_PCD     (1ull << 4)
+#define X86_PAGE_ACCESSED (1ull << 5)
 #define X86_PAGE_LARGE   (1ull << 7)
 #define X86_PAGE_NX      (1ull << 63)
 #define X86_CR0_WP       (1ull << 16)
@@ -25,7 +26,15 @@
 static uint64_t hhdm_offset;
 static uint64_t physical_address_mask;
 static uint64_t root_physical;
+static uint64_t kernel_root_physical;
 static volatile uint64_t *root_table;
+struct vmm_address_space_record {
+    uint64_t root_physical;
+    uint64_t generation;
+    uint8_t ready;
+};
+static struct vmm_address_space_record address_space_records[NOVA_VMM_ADDRESS_SPACE_CAPACITY];
+static uint64_t next_address_space_generation = 1u;
 static uint64_t map_operations;
 static uint64_t unmap_operations;
 static uint64_t protect_operations;
@@ -38,6 +47,8 @@ static uint8_t nx_enabled;
 static uint8_t write_protect_enabled;
 static uint8_t pat_uc_index = 0xffu;
 static uint8_t pat_write_through_index = 0xffu;
+static int translate_from_root(uint64_t table_root, uint64_t virtual_address,
+                               uint64_t *physical_address, uint64_t *effective_flags);
 
 static void cpuid(uint32_t leaf, uint32_t subleaf,
                   uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
@@ -333,14 +344,183 @@ int nova_vmm_init(uint64_t offset) {
     hhdm_offset = offset;
     root_physical = read_cr3() & physical_address_mask;
     if (root_physical == 0) return 0;
+    kernel_root_physical = root_physical;
+    next_address_space_generation = 1u;
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
+        address_space_records[i] = (struct vmm_address_space_record){0};
     root_table = table_from_physical(root_physical);
     if (root_table == NULL) return 0;
     owned_table_count = 0;
     reclaimed_page_table_count = 0;
+    next_address_space_generation = 1u;
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
+        address_space_records[i] =
+            (struct vmm_address_space_record){0};
     for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
         guard_virtual_pages[i] = 0u;
 
     vmm_ready = 1;
+    return 1;
+}
+
+static int address_space_handle_valid(
+    const struct nova_vmm_address_space *space) {
+    if (!vmm_ready || space == NULL || !space->ready ||
+        space->slot >= NOVA_VMM_ADDRESS_SPACE_CAPACITY ||
+        space->root_physical == 0u || space->generation == 0u)
+        return 0;
+
+    const struct vmm_address_space_record *record =
+        &address_space_records[space->slot];
+    return record->ready &&
+           record->root_physical == space->root_physical &&
+           record->generation == space->generation;
+}
+
+int nova_vmm_address_space_create(struct nova_vmm_address_space *space) {
+    if (!vmm_ready || space == NULL || space->ready ||
+        root_physical != kernel_root_physical ||
+        next_address_space_generation == 0u ||
+        next_address_space_generation == UINT64_MAX ||
+        root_table == NULL ||
+        root_table[NOVA_VMM_USER_PML4_INDEX] != 0u)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    size_t slot = NOVA_VMM_ADDRESS_SPACE_CAPACITY;
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i) {
+        if (!address_space_records[i].ready) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == NOVA_VMM_ADDRESS_SPACE_CAPACITY) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    void *root_page = nova_pmm_alloc_page();
+    if (root_page == NULL) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const uint64_t new_root_physical =
+        physical_from_hhdm_pointer(root_page);
+    if (new_root_physical == UINT64_MAX) {
+        (void)nova_pmm_free_page(root_page);
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    volatile uint64_t *new_root = (volatile uint64_t *)root_page;
+    for (size_t i = 0; i < 512u; ++i)
+        new_root[i] = root_table[i];
+
+    /* This PML4 slot is private to the future process and starts empty. */
+    new_root[NOVA_VMM_USER_PML4_INDEX] = 0u;
+    __asm__ volatile ("mfence" : : : "memory");
+
+    const uint64_t generation = next_address_space_generation++;
+    address_space_records[slot].root_physical = new_root_physical;
+    address_space_records[slot].generation = generation;
+    address_space_records[slot].ready = 1u;
+    space->root_physical = new_root_physical;
+    space->generation = generation;
+    space->slot = (uint32_t)slot;
+    space->ready = 1u;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_translate(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t *physical_address, uint64_t *effective_flags) {
+    if (!address_space_handle_valid(space) || physical_address == NULL)
+        return 0;
+    return translate_from_root(space->root_physical, virtual_address,
+                               physical_address, effective_flags);
+}
+
+int nova_vmm_address_space_activate(
+    const struct nova_vmm_address_space *space) {
+    if (!address_space_handle_valid(space) ||
+        root_physical != kernel_root_physical)
+        return 0;
+
+    volatile uint64_t *new_root = table_from_physical(space->root_physical);
+    if (new_root == NULL ||
+        new_root[NOVA_VMM_USER_PML4_INDEX] != 0u)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    root_table = new_root;
+    root_physical = space->root_physical;
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(root_physical) : "memory");
+    __asm__ volatile ("mfence" : : : "memory");
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_activate_kernel(void) {
+    if (!vmm_ready || kernel_root_physical == 0u)
+        return 0;
+
+    volatile uint64_t *kernel_root = table_from_physical(kernel_root_physical);
+    if (kernel_root == NULL)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    root_table = kernel_root;
+    root_physical = kernel_root_physical;
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(root_physical) : "memory");
+    __asm__ volatile ("mfence" : : : "memory");
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_destroy(struct nova_vmm_address_space *space) {
+    if (!address_space_handle_valid(space) ||
+        space->root_physical == root_physical)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    volatile uint64_t *space_root = table_from_physical(space->root_physical);
+    if (space_root == NULL ||
+        space_root[NOVA_VMM_USER_PML4_INDEX] != 0u ||
+        root_table == NULL) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    /*
+     * Kernel half and existing supervisor mappings are shared from the
+     * original root. Refuse destruction if any shared PML4 entry diverged.
+     */
+    volatile uint64_t *kernel_root = table_from_physical(kernel_root_physical);
+    if (kernel_root == NULL) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    for (size_t i = 0; i < 512u; ++i) {
+        if (i == NOVA_VMM_USER_PML4_INDEX)
+            continue;
+        /* Hardware may set the PML4 Accessed bit in the active clone. */
+        if ((space_root[i] & ~X86_PAGE_ACCESSED) !=
+            (kernel_root[i] & ~X86_PAGE_ACCESSED)) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+    }
+
+    if (!nova_pmm_free_page((void *)space_root)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    address_space_records[space->slot] =
+        (struct vmm_address_space_record){0};
+    *space = (struct nova_vmm_address_space){0};
+    irq_restore(saved_flags);
     return 1;
 }
 
@@ -500,9 +680,11 @@ int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
     return 1;
 }
 
-int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
-                       uint64_t *effective_flags) {
-    if (!vmm_ready || physical_address == NULL ||
+static int translate_from_root(uint64_t table_root,
+                               uint64_t virtual_address,
+                               uint64_t *physical_address,
+                               uint64_t *effective_flags) {
+    if (!vmm_ready || table_root == 0u || physical_address == NULL ||
         !nova_vmm_is_canonical(virtual_address))
         return 0;
 
@@ -512,7 +694,8 @@ int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
         (uint16_t)((virtual_address >> 21) & 0x1ffu),
         (uint16_t)((virtual_address >> 12) & 0x1ffu)
     };
-    volatile uint64_t *table = root_table;
+    volatile uint64_t *table = table_from_physical(table_root);
+    if (table == NULL) return 0;
     int writable = 1, user = 1, executable = 1;
     uint8_t leaf_pat_index = 0;
 
@@ -567,6 +750,12 @@ done:
         *effective_flags = flags;
     }
     return 1;
+}
+
+int nova_vmm_translate(uint64_t virtual_address, uint64_t *physical_address,
+                       uint64_t *effective_flags) {
+    return translate_from_root(root_physical, virtual_address,
+                               physical_address, effective_flags);
 }
 
 int nova_vmm_uncached_alias_safe(uint64_t physical_address) {
