@@ -351,6 +351,10 @@ int nova_vmm_init(uint64_t offset) {
     if (root_table == NULL) return 0;
     owned_table_count = 0;
     reclaimed_page_table_count = 0;
+    next_address_space_generation = 1u;
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
+        address_space_records[i] =
+            (struct vmm_address_space_record){0};
     for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
         guard_virtual_pages[i] = 0u;
 
