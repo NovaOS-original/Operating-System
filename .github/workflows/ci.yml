@@ -42,6 +42,7 @@ jobs:
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
              grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \
+             grep -q "Exception stacks: dynamic guarded IST1/IST2/IST3 installed and read-back verified" build/qemu-serial.log && \
              grep -q "ACPI: RSDP/root checksums valid; MADT found" build/qemu-serial.log && \
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
              grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
@@ -211,9 +212,9 @@ jobs:
           qemu_status=${PIPESTATUS[0]}
           set -e
           if [ "$qemu_status" -eq 124 ] && \
-             grep -Fq "NOVA KSTACK GUARD TEST: provoking supervisor write at the lower stack guard." build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
+             grep -Fq "NOVA IST3 GUARD TEST: provoking supervisor write at the active page-fault IST3 lower guard." build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
              grep -Fq "Page fault: dedicated IST3 stack was selected" build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
-             grep -Fq "Page-fault address (CR2): 0xfffffe0000000000" build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
+             grep -Fq "Page-fault address (CR2): 0xfffffe0000024000" build-kstackguardlowfault/qemu-kstackguardlowfault.log && \
              grep -Fq "page not present, write access, supervisor access" build-kstackguardlowfault/qemu-kstackguardlowfault.log; then
             echo "NOVA OS lower kernel-stack guard fault test passed."
           else
@@ -236,9 +237,9 @@ jobs:
           qemu_status=${PIPESTATUS[0]}
           set -e
           if [ "$qemu_status" -eq 124 ] && \
-             grep -Fq "NOVA KSTACK GUARD TEST: provoking supervisor write at the upper stack guard." build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
+             grep -Fq "NOVA IST3 GUARD TEST: provoking supervisor write at the active page-fault IST3 upper guard." build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
              grep -Fq "Page fault: dedicated IST3 stack was selected" build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
-             grep -Fq "Page-fault address (CR2): 0xfffffe0000005000" build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
+             grep -Fq "Page-fault address (CR2): 0xfffffe0000029000" build-kstackguardhighfault/qemu-kstackguardhighfault.log && \
              grep -Fq "page not present, write access, supervisor access" build-kstackguardhighfault/qemu-kstackguardhighfault.log; then
             echo "NOVA OS upper kernel-stack guard fault test passed."
           else
