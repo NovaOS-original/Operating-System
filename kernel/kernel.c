@@ -707,6 +707,16 @@ void kernel_main(void) {
         }
     }
     console_write(vmm_probe_ok ? "Virtual-memory mapper: map, write, translate, NX and unmap verified.\n" : "Virtual-memory mapper: unavailable or failed verification.\n");
+#if defined(NOVA_TEST_DOUBLE_FAULT)
+    const uint64_t double_fault_probe = 0x0000600000000000ull;
+    uint64_t unexpected_mapping = 0;
+    if (!vmm_probe_ok ||
+        nova_vmm_translate(double_fault_probe, &unexpected_mapping, NULL)) {
+        console_write("NOVA TEST ERROR: double-fault injection precondition failed.\n");
+        stop_machine();
+    }
+    nova_interrupt_test_double_fault();
+#endif
     int acpi_ready = 0;
     if (vmm_ready && rsdp_request.response != NULL)
         acpi_ready = nova_acpi_init(rsdp_request.response->address);
