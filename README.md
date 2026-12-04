@@ -32,7 +32,7 @@ For a cross compiler, use `make CROSS=x86_64-elf- kernel`.
 
 ## Terminal commands
 
-`help`, `cpu`, `memory`, `pmm`, `vmm`, `heap`, `acpi`, `pci`, `lapic`, `ioapic`, `keyboard`, `vm`, `uptime`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`.
+`help`, `cpu`, `memory`, `pmm`, `vmm`, `heap`, `threads`, `acpi`, `pci`, `lapic`, `ioapic`, `keyboard`, `vm`, `uptime`, `compat`, `sec audit`, `sec tools`, `sha256 TEXT`, `netcheck`, `firewall`, `clear`, `reboot`, `halt`.
 
 The `lapic` report includes local timer calibration and status. The `ioapic` report describes configured and unmasked routes; in this milestone, only the PS/2 keyboard IRQ1 route may be unmasked.
 
@@ -42,4 +42,4 @@ The `lapic` report includes local timer calibration and status. The `ioapic` rep
 
 ## Compatibility and security
 
-Only x86_64 is currently built. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not yet natively executable. The VMM currently manages one address space on one CPU. The heap arena and the new dynamic kernel-stack allocator use low/high guard pages. The fixed Limine entry stack remains an unguarded early-boot stack; the shell/input loop switches to its own page-backed guarded runtime stack. The TSS uses three page-backed guarded IST stacks after PMM/VMM initialization, while static BSS IST buffers remain as early-boot fallback storage. TSS RSP0 is updated to the guarded runtime stack and read back, but no ring-3 entry path, scheduler, context switching or per-CPU stack ownership exists yet. Multi-process address spaces and SMP-safe mapping/protection/guard operations and TLB shootdowns are not implemented. The kernel is an early research OS, not hardened software and not suitable for sensitive workloads.
+Only x86_64 is currently built. Linux ELF, Windows PE/Win32 and Apple Mach-O applications are not yet natively executable. The VMM currently manages one address space on one CPU. The heap arena and the new dynamic kernel-stack allocator use low/high guard pages. The fixed Limine entry stack remains an unguarded early-boot stack; the shell/input loop switches to its own page-backed guarded runtime stack. The TSS uses three page-backed guarded IST stacks after PMM/VMM initialization, while static BSS IST buffers remain as early-boot fallback storage. TSS RSP0 is updated to the guarded runtime stack and read back. NOVA has cooperative ring-0 threads with guarded stacks and voluntary x86_64 context switching, but no timer preemption, ring-3 entry path, process isolation, per-CPU scheduler or SMP-safe stack ownership. Multi-process address spaces and SMP-safe mapping/protection/guard operations and TLB shootdowns are not implemented. The kernel is an early research OS, not hardened software and not suitable for sensitive workloads.
