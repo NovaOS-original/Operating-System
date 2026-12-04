@@ -171,12 +171,6 @@ static uint64_t physical_from_hhdm_pointer(const void *pointer) {
     return physical;
 }
 
-static size_t guard_page_index(uint64_t virtual_address) {
-    return nova_vmm_guard_registry_find(guard_virtual_pages,
-                                        NOVA_VMM_MAX_GUARD_PAGES,
-                                        virtual_address);
-}
-
 static int guard_page_is_reserved(uint64_t virtual_address) {
     return nova_vmm_guard_registry_contains(guard_virtual_pages,
                                             NOVA_VMM_MAX_GUARD_PAGES,
