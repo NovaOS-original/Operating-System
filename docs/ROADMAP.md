@@ -37,8 +37,8 @@
 - [ ] Independent virtual address-space lifecycle and page-table reclamation across multiple address spaces
 - [x] Per-page 4 KiB mapping protection updates for write/user/execute/PAT flags; reject W+X and verify downgrade/restore in QEMU
 - [x] Bounded 256-slot unmapped guard-page reservations that reject VMM mappings until explicitly released; QEMU verifies a write causes #PF at the reserved CR2 address
-- [x] Reserve unmapped low/high boundary guard pages around the bounded 16 MiB kernel heap; QEMU verifies both mappings are blocked and an upper-boundary write faults on IST3
-- [ ] Integrate guard pages into boot/kernel/thread stacks, test lower-boundary fault and registry exhaustion, and complete the existing page-table audit
+- [x] Reserve unmapped low/high boundary guard pages around the bounded 16 MiB kernel heap; QEMU verifies both mappings are blocked and supervisor writes fault on IST3 at both boundaries
+- [ ] Integrate guard pages into boot/kernel/thread stacks, test guard-registry exhaustion and complete the existing page-table audit
 - [ ] SMP-safe heap/PMM/VMM synchronization and fault-safe allocation paths
 - [ ] Fault-safe copy between kernel and future user address spaces
 
