@@ -9,6 +9,10 @@ struct nova_keyboard_stats {
     uint32_t spurious_irqs;
     uint8_t controller_ready;
     uint8_t irq_enabled;
+    uint8_t irq_setup_stage;
+    uint8_t irq_config_before;
+    uint8_t irq_config_written;
+    uint8_t irq_config_after;
 };
 
 char nova_keyboard_translate_scancode(uint8_t scancode,
