@@ -23,7 +23,7 @@ LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
 SOURCES := kernel/kernel.c kernel/cpu.c kernel/serial.c kernel/graphics.c kernel/keyboard.c kernel/sha256.c kernel/pmm.c kernel/vmm.c kernel/vmm_policy.c kernel/heap.c kernel/heap_policy.c kernel/gdt_policy.c kernel/acpi.c kernel/acpi_policy.c kernel/pci.c kernel/pci_policy.c kernel/lapic.c kernel/lapic_policy.c kernel/ioapic.c kernel/ioapic_policy.c kernel/ioapic_route_policy.c kernel/keyboard_policy.c
 OBJECTS := $(patsubst kernel/%.c,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/entry.o $(BUILD)/interrupt_controller.o $(BUILD)/interrupts.o $(BUILD)/gdt_runtime.o $(BUILD)/gdt.o
 
-.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso doublefault-test-iso guardfault-test-iso
+.PHONY: all kernel iso run vm debug clean limine check-toolchain info test-host pagefault-test-iso doublefault-test-iso guardfault-test-iso heapguardfault-test-iso
 all: iso
 
 info:
@@ -137,3 +137,7 @@ doublefault-test-iso:
 # Build a separate ISO that accesses a reserved, unmapped guard page.
 guardfault-test-iso:
 	$(MAKE) BUILD=build-guardfault EXTRA_CFLAGS=-DNOVA_TEST_GUARD_FAULT iso
+
+# Build a separate ISO that writes into the heap's reserved upper boundary guard.
+heapguardfault-test-iso:
+	$(MAKE) BUILD=build-heapguardfault EXTRA_CFLAGS=-DNOVA_TEST_HEAP_GUARD_FAULT iso
