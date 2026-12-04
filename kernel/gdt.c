@@ -173,7 +173,15 @@ int nova_gdt_update_rsp0_stack(uint64_t rsp0_top) {
     /*
      * TSS.RSP0 is the future CPL3-to-CPL0 entry stack. Keep NMI and maskable
      * interrupts masked while switching it away from the early boot stack.
+     * It must not alias one of the dedicated exception IST stacks.
      */
+    if (!nova_gdt_validate_runtime_stack_tops(
+            rsp0_top, tss.ist1, tss.ist2, tss.ist3)) {
+        cmos_write_index(saved_cmos_index);
+        irq_restore(saved_flags);
+        return 0;
+    }
+
     tss.rsp0 = rsp0_top;
     __asm__ volatile ("mfence" : : : "memory");
 
