@@ -598,6 +598,139 @@ int nova_vmm_address_space_translate(
                                physical_address, effective_flags);
 }
 
+static int user_copy_page_valid(
+    const struct nova_vmm_address_space *space, uint64_t virtual_page,
+    int require_write) {
+    uint64_t physical_page = 0u;
+    uint64_t flags = 0u;
+    if (!address_space_handle_valid(space) ||
+        (virtual_page & (X86_PAGE_SIZE - 1u)) != 0u ||
+        !nova_vmm_is_user_aperture_address(virtual_page) ||
+        !translate_from_root(space->root_physical, virtual_page,
+                             &physical_page, &flags) ||
+        (physical_page & (X86_PAGE_SIZE - 1u)) != 0u ||
+        (flags & NOVA_VMM_USER) == 0u ||
+        (require_write && (flags & NOVA_VMM_WRITE) == 0u))
+        return 0;
+
+    const size_t slot = user_frame_find_physical(physical_page);
+    if (slot >= NOVA_VMM_USER_FRAME_CAPACITY ||
+        !user_frame_records[slot].ready ||
+        user_frame_records[slot].references == 0u)
+        return 0;
+
+    if (physical_page > UINT64_MAX - hhdm_offset)
+        return 0;
+    const uint64_t hhdm_page = hhdm_offset + physical_page;
+    return nova_vmm_is_canonical(hhdm_page) &&
+           hhdm_page <= UINT64_MAX - (X86_PAGE_SIZE - 1u);
+}
+
+static int user_copy_range_preflight(
+    const struct nova_vmm_address_space *space, uint64_t user_address,
+    size_t length, int require_write) {
+    if (!address_space_handle_valid(space))
+        return 0;
+    if (length == 0u)
+        return 1;
+    if (length > NOVA_VMM_MAX_USER_COPY_BYTES ||
+        user_address < NOVA_VMM_USER_BASE ||
+        user_address >= NOVA_VMM_USER_LIMIT ||
+        (uint64_t)length > NOVA_VMM_USER_LIMIT - user_address)
+        return 0;
+
+    const uint64_t first_page = user_address & ~(X86_PAGE_SIZE - 1u);
+    const uint64_t last_address = user_address + (uint64_t)length - 1u;
+    const uint64_t last_page = last_address & ~(X86_PAGE_SIZE - 1u);
+    for (uint64_t page = first_page;; page += X86_PAGE_SIZE) {
+        if (!user_copy_page_valid(space, page, require_write))
+            return 0;
+        if (page == last_page)
+            break;
+    }
+    return 1;
+}
+
+int nova_vmm_address_space_copy_from_user(
+    const struct nova_vmm_address_space *space, void *destination,
+    uint64_t user_source, size_t length) {
+    if (length == 0u)
+        return address_space_handle_valid(space);
+    if (destination == NULL)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (!user_copy_range_preflight(space, user_source, length, 0)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    uint8_t *output = (uint8_t *)destination;
+    uint64_t current = user_source;
+    size_t remaining = length;
+    while (remaining != 0u) {
+        uint64_t physical = 0u;
+        if (!translate_from_root(space->root_physical, current,
+                                 &physical, NULL) ||
+            physical > UINT64_MAX - hhdm_offset) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+        const size_t offset = (size_t)(current & (X86_PAGE_SIZE - 1u));
+        size_t chunk = (size_t)X86_PAGE_SIZE - offset;
+        if (chunk > remaining) chunk = remaining;
+        const volatile uint8_t *input =
+            (const volatile uint8_t *)(uintptr_t)(hhdm_offset + physical);
+        for (size_t i = 0; i < chunk; ++i)
+            output[i] = input[i];
+        output += chunk;
+        current += chunk;
+        remaining -= chunk;
+    }
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_copy_to_user(
+    const struct nova_vmm_address_space *space, uint64_t user_destination,
+    const void *source, size_t length) {
+    if (length == 0u)
+        return address_space_handle_valid(space);
+    if (source == NULL)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (!user_copy_range_preflight(space, user_destination, length, 1)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    const uint8_t *input = (const uint8_t *)source;
+    uint64_t current = user_destination;
+    size_t remaining = length;
+    while (remaining != 0u) {
+        uint64_t physical = 0u;
+        if (!translate_from_root(space->root_physical, current,
+                                 &physical, NULL) ||
+            physical > UINT64_MAX - hhdm_offset) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+        const size_t offset = (size_t)(current & (X86_PAGE_SIZE - 1u));
+        size_t chunk = (size_t)X86_PAGE_SIZE - offset;
+        if (chunk > remaining) chunk = remaining;
+        volatile uint8_t *output =
+            (volatile uint8_t *)(uintptr_t)(hhdm_offset + physical);
+        for (size_t i = 0; i < chunk; ++i)
+            output[i] = input[i];
+        input += chunk;
+        current += chunk;
+        remaining -= chunk;
+    }
+    irq_restore(saved_flags);
+    return 1;
+}
+
 int nova_vmm_user_frame_alloc(struct nova_vmm_user_frame *frame) {
     if (!vmm_ready || frame == NULL || frame->ready ||
         next_user_frame_generation == 0u ||
