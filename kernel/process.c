@@ -22,7 +22,6 @@ static const uint8_t user_test_syscall_code[] = {
 
 /* UD2 is deliberately invalid in ring 3 and must terminate only that task. */
 static const uint8_t user_test_fault_code[] = { 0x0fu, 0x0bu };
-#define NOVA_USER_TEST_EXIT_STATUS 42u
 #define NOVA_USER_TEST_FAULT_STATUS (0x100u | 6u)
 
 extern uint64_t nova_user_context_enter(uint64_t entry, uint64_t stack);
