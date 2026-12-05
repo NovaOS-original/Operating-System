@@ -6,6 +6,7 @@
 #include "nova/vmm.h"
 #include "nova/serial.h"
 #include "nova/syscall.h"
+#include "nova/keyboard.h"
 #include "nova/process_policy.h"
 
 #define NOVA_PAGE_SIZE 4096u
@@ -33,6 +34,74 @@ static int active_process_is_running(void) {
 
 static const char user_write_message[] =
     "NOVA USER WRITE SYSCALL VERIFIED\n";
+
+#define NOVA_USER_TEST_READ_BUFFER (NOVA_USER_TEST_STACK_BASE + 64u)
+
+static const char user_read_waiting_message[] = "NOVA USER READ BYTE: ";
+
+/* Write a prompt, poll non-blocking read(stdin, buffer, 1), echo one received
+   byte, then exit. If no key arrives during the bounded poll window, it exits
+   normally so BIOS/UEFI boot smoke tests never wait for interactive input. */
+static size_t build_user_read_payload(uint8_t *output, size_t capacity) {
+    static const uint8_t prefix[] = {
+        0xb8u, 0x02u, 0x00u, 0x00u, 0x00u, /* mov eax, WRITE */
+        0xbfu, 0x01u, 0x00u, 0x00u, 0x00u, /* mov edi, stdout */
+        0x48u, 0xbeu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, /* mov rsi, prompt */
+        0xbau, 0u, 0u, 0u, 0u,             /* mov edx, prompt length */
+        0xcdu, 0x80u,
+        0xb9u, 0x00u, 0x00u, 0x10u, 0x00u, /* mov ecx, 1,048,576 polls */
+        0xb8u, 0x03u, 0x00u, 0x00u, 0x00u, /* read_loop: mov eax, READ */
+        0xbfu, 0x00u, 0x00u, 0x00u, 0x00u, /* mov edi, stdin */
+        0x48u, 0xbeu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, /* mov rsi, user buffer */
+        0xbau, 0x01u, 0x00u, 0x00u, 0x00u, /* mov edx, 1 */
+        0xcdu, 0x80u,
+        0x48u, 0x85u, 0xc0u,               /* test rax, rax */
+        0x75u, 0x12u,                       /* jnz got_byte */
+        0xffu, 0xc9u,                       /* dec ecx */
+        0x75u, 0xdcu,                       /* jnz read_loop */
+        0xb8u, 0x01u, 0x00u, 0x00u, 0x00u, /* no input: exit(42) */
+        0xbfu, 0x2au, 0x00u, 0x00u, 0x00u,
+        0xcdu, 0x80u,
+        0x0fu, 0x0bu,
+        0x48u, 0x83u, 0xf8u, 0x01u,        /* got_byte: cmp rax, 1 */
+        0x75u, 0x2fu,                       /* jne fault */
+        0xb8u, 0x02u, 0x00u, 0x00u, 0x00u, /* write one byte */
+        0xbfu, 0x01u, 0x00u, 0x00u, 0x00u,
+        0x48u, 0xbeu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+        0xbau, 0x01u, 0x00u, 0x00u, 0x00u,
+        0xcdu, 0x80u,
+        0x48u, 0x83u, 0xf8u, 0x01u,
+        0x75u, 0x0eu,                       /* jne fault */
+        0xb8u, 0x01u, 0x00u, 0x00u, 0x00u, /* exit(42) */
+        0xbfu, 0x2au, 0x00u, 0x00u, 0x00u,
+        0xcdu, 0x80u,
+        0x0fu, 0x0bu,
+        0x0fu, 0x0bu                        /* fault: contained #UD */
+    };
+    const size_t prompt_length = sizeof(user_read_waiting_message) - 1u;
+    if (output == NULL || prompt_length == 0u ||
+        prompt_length > NOVA_SYSCALL_WRITE_MAX ||
+        capacity < sizeof(prefix) + prompt_length)
+        return 0u;
+
+    for (size_t i = 0; i < sizeof(prefix); ++i)
+        output[i] = prefix[i];
+
+    const uint64_t prompt_address =
+        NOVA_USER_TEST_CODE_BASE + sizeof(prefix);
+    const uint64_t buffer_address = NOVA_USER_TEST_READ_BUFFER;
+    for (size_t i = 0; i < sizeof(prompt_address); ++i) {
+        output[12u + i] = (uint8_t)(prompt_address >> (i * 8u));
+        output[44u + i] = (uint8_t)(buffer_address >> (i * 8u));
+        output[100u + i] = (uint8_t)(buffer_address >> (i * 8u));
+    }
+    for (size_t i = 0; i < sizeof(uint32_t); ++i)
+        output[21u + i] = (uint8_t)(prompt_length >> (i * 8u));
+    for (size_t i = 0; i < prompt_length; ++i)
+        output[sizeof(prefix) + i] = (uint8_t)user_read_waiting_message[i];
+
+    return sizeof(prefix) + prompt_length;
+}
 
 static size_t build_user_write_payload(uint8_t *output, size_t capacity) {
     static const uint8_t prefix[] = {
@@ -132,6 +201,48 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
     if (frame->rax == NOVA_SYSCALL_EXIT) {
         /* Exit accepts a scalar status only; no user pointer is dereferenced. */
         nova_user_context_exit(frame->rdi);
+    }
+
+    if (frame->rax == NOVA_SYSCALL_READ) {
+        if (frame->rdi != NOVA_SYSCALL_FD_STDIN) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EBADF);
+            return;
+        }
+        if (frame->rdx > NOVA_SYSCALL_READ_MAX) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EINVAL);
+            return;
+        }
+        if (frame->rdx == 0u) {
+            frame->rax = 0u;
+            return;
+        }
+
+        const size_t requested = (size_t)frame->rdx;
+        if (!active_user_space.ready ||
+            !nova_vmm_address_space_validate_user_range(
+                &active_user_space, frame->rsi, requested, 1)) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT);
+            return;
+        }
+
+        /* Deliberately non-blocking: return whatever is queued right now. */
+        uint8_t kernel_buffer[NOVA_SYSCALL_READ_MAX];
+        size_t received = 0u;
+        while (received < requested) {
+            const char key = nova_keyboard_read_char();
+            if (key == 0)
+                break;
+            kernel_buffer[received++] = (uint8_t)key;
+        }
+
+        if (received != 0u &&
+            !nova_vmm_address_space_copy_to_user(
+                &active_user_space, frame->rsi, kernel_buffer, received)) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT);
+            return;
+        }
+        frame->rax = received;
+        return;
     }
 
     if (frame->rax == NOVA_SYSCALL_WRITE) {
@@ -411,15 +522,21 @@ cleanup:
 
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
     uint8_t write_payload[128] = {0};
+    uint8_t read_payload[256] = {0};
     const size_t write_payload_size =
         build_user_write_payload(write_payload, sizeof(write_payload));
-    if (write_payload_size == 0u)
+    const size_t read_payload_size =
+        build_user_read_payload(read_payload, sizeof(read_payload));
+    if (write_payload_size == 0u || read_payload_size == 0u)
         return 0;
 
     return run_user_payload(hhdm_offset, user_test_syscall_code,
                             sizeof(user_test_syscall_code),
                             NOVA_USER_TEST_EXIT_STATUS, 0u, 0u, NOVA_PROCESS_EXITED) &&
            run_user_payload(hhdm_offset, write_payload, write_payload_size,
+                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u,
+                            NOVA_PROCESS_EXITED) &&
+           run_user_payload(hhdm_offset, read_payload, read_payload_size,
                             NOVA_USER_TEST_EXIT_STATUS, 0u, 0u,
                             NOVA_PROCESS_EXITED) &&
            run_user_payload(hhdm_offset, user_test_fault_code,
