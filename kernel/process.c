@@ -242,14 +242,13 @@ static int64_t syscall_write(uint64_t descriptor, uint64_t user_buffer,
             syscall_length_limit_probe_ok = 1u;
         return -NOVA_PROCESS_EINVAL;
     }
-    if (user_buffer == UINT64_MAX - 7u && length == 16u)
-        syscall_range_overflow_probe_ok = 1u;
-
     uint8_t buffer[NOVA_PROCESS_MAX_WRITE];
     if (length != 0u &&
         !copy_from_user(buffer, user_buffer, (size_t)length)) {
         if (user_buffer == NOVA_USER_FAULT_ADDRESS && length == 4u)
             syscall_bad_pointer_probe_ok = 1u;
+        if (user_buffer == UINT64_MAX - 7u && length == 16u)
+            syscall_range_overflow_probe_ok = 1u;
         return -NOVA_PROCESS_EFAULT;
     }
 
