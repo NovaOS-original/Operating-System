@@ -14,6 +14,8 @@ struct nova_process_user_fault {
 
 /* Runs a minimal ring-3 exit syscall test in a fresh isolated address space. */
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset);
+/* Verifies bounded write/getpid syscalls and checked user copy-in/out. */
+int nova_process_run_syscall_smoke_test(uint64_t hhdm_offset);
 /* Verifies a user #PF is contained to the task, then reclaims its address space. */
 int nova_process_run_user_fault_smoke_test(uint64_t hhdm_offset);
 
