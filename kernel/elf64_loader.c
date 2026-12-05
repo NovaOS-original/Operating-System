@@ -129,7 +129,7 @@ int nova_elf64_unload_user_image(
 }
 
 int nova_elf64_load_user_image(
-    const struct nova_vmm_address_space *space,
+    struct nova_vmm_address_space *space,
     const uint8_t *image, size_t image_size, uint64_t hhdm_offset,
     struct nova_elf64_loaded_image *loaded) {
     if (space == NULL || image == NULL || loaded == NULL ||
