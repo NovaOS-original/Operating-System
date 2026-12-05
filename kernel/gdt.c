@@ -38,7 +38,7 @@ struct __attribute__((packed)) nova_idtr {
 _Static_assert(sizeof(struct nova_tss64) == 104u,
                "The x86_64 TSS must be exactly 104 bytes");
 
-static uint64_t gdt[5] __attribute__((aligned(16)));
+static uint64_t gdt[7] __attribute__((aligned(16)));
 static struct nova_tss64 tss __attribute__((aligned(16)));
 static uint8_t double_fault_stack[NOVA_IST_STACK_SIZE] __attribute__((aligned(16)));
 static uint8_t nmi_stack[NOVA_IST_STACK_SIZE] __attribute__((aligned(16)));
@@ -62,9 +62,11 @@ int nova_gdt_init(uint64_t idt_base, uint16_t idt_limit) {
     tss.ist3 = (uint64_t)(uintptr_t)&page_fault_stack[sizeof(page_fault_stack)];
     tss.iomap_base = (uint16_t)sizeof(tss); /* No user I/O bitmap is present. */
 
-    /* 64-bit ring-0 executable code and writable data descriptors. */
+    /* Ring-0 and ring-3 code/data descriptors; TSS remains at 0x18. */
     gdt[1] = 0x00af9a000000ffffull;
     gdt[2] = 0x00cf92000000ffffull;
+    gdt[5] = 0x00affa000000ffffull; /* User code selector 0x2b, DPL3. */
+    gdt[6] = 0x00cff2000000ffffull; /* User data selector 0x33, DPL3. */
 
     if (!nova_gdt_pack_tss_descriptor((uint64_t)(uintptr_t)&tss,
                                       (uint32_t)(sizeof(tss) - 1u),

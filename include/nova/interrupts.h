@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 
+struct nova_interrupt_frame {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rsi, rdi, rbp, rdx, rcx, rbx, rax;
+    uint64_t vector, error_code, rip, cs, rflags;
+    /* Present only for privilege transitions from ring 3 to ring 0. */
+    uint64_t user_rsp, user_ss;
+};
+
 void nova_interrupt_init(void);
 __attribute__((noreturn)) void nova_interrupt_test_double_fault(void);
 uint64_t nova_timer_ticks(void);

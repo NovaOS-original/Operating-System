@@ -16,6 +16,7 @@
 #include "nova/pci.h"
 #include "nova/lapic.h"
 #include "nova/ioapic.h"
+#include "nova/process.h"
 
 LIMINE_REQUESTS_START_MARKER
 static volatile uint64_t limine_requests_start[] = {
@@ -2446,6 +2447,13 @@ void kernel_main(void) {
     const int address_space_probe_ok =
         verify_vmm_address_space_root_lifecycle(hhdm->offset);
     console_write(address_space_probe_ok ? "Virtual-memory manager: cloned kernel root, shared supervisor mappings, CR3 switch/restore and root reclamation verified.\\n" : "Virtual-memory manager: address-space root lifecycle verification failed or unavailable.\\n");
+
+    const int user_mode_probe_ok =
+        address_space_probe_ok &&
+        nova_process_run_user_mode_smoke_test(hhdm->offset);
+    console_write(user_mode_probe_ok ?
+        "Process manager: CPL3 exit, cross-page managed user copy, #UD containment and cleanup verified.\\n" :
+        "Process manager: ring-3 user-mode smoke test failed.\\n");
 
     /* All live mappings and TSS stacks are ready; hand off the active RSP. */
     __asm__ volatile ("cli" : : : "memory");

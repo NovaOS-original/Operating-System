@@ -33,7 +33,7 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Bounded page-backed dynamic kernel-stack allocator with unmapped low/high guards; host layout tests and QEMU permission, allocation, release/reuse and exact guard-fault tests.
 - [x] Replace active TSS IST1/IST2/IST3 with three independently guarded page-backed stacks after PMM/VMM startup; QEMU verifies read-back, page-fault IST3 guards and double-fault IST1 use.
 - [x] Switch the live kernel shell/input loop to a guarded page-backed execution stack; QEMU verifies active RSP and both lower/upper guards.
-- [x] Update TSS.RSP0 to the guarded runtime stack with canonical/alignment and no-IST-alias validation plus QEMU boot read-back; actual ring-3 transition remains unimplemented and untested.
+- [x] Update TSS.RSP0 to the guarded runtime stack and verify read-back; add a minimal CPL3 IRETQ transition and scalar-only DPL3 int 0x80 exit syscall, verified by QEMU BIOS and OVMF UEFI boot tests.
 - [ ] Convert the fixed Limine entry stack and future user RSP0 to guarded/runtime ownership; scheduler/context switching, per-CPU stacks, SMP locking, corruption hardening and process arenas.
 - [x] Page-fault CR2/cause diagnostics and QEMU IST3 fault-injection test; dedicated DF/NMI/PF IST stacks are installed.
 - [x] Deliberate double-fault injection: provoke #PF with a non-present #PF IDT gate and verify #DF on IST1 in QEMU.
@@ -48,7 +48,9 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Additional ISA interrupt-source overrides, device IRQ delivery, and EOI/routing tests.
 - [ ] PCIe ECAM, bridge resource management and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
 - [ ] VFS, read/write filesystem, mount policy, file permissions and crash-safe behavior.
-- [ ] Ring-3 userspace, syscall ABI, scheduler, processes, threads and isolation.
+- [x] Controlled single-task ring-3 transition with RX code, RW-NX stack, scalar exit syscall and contained user-mode #UD; QEMU BIOS/UEFI verifies task return and memory cleanup.
+- [x] Bounded copy-from/to-user helpers for registered managed frames; full-range preflight, writable checks and cross-page/rejection tests run in QEMU.
+- [ ] General ring-3 runtime and syscall ABI, arbitrary validated user-copy policy beyond managed frames, containment for all user exceptions, scheduler, multiple processes/threads and complete process isolation.
 - [ ] Init/service manager, user accounts, login/session handling and persistent configuration.
 
 ## Networking and security
