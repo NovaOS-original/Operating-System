@@ -2455,6 +2455,13 @@ void kernel_main(void) {
         "Process manager: CPL3 entry, isolated user code/stack, DPL3 int 0x80 exit and guarded RSP0 return verified.\\n" :
         "Process manager: ring-3 user-mode smoke test failed.\\n");
 
+    const int user_fault_probe_ok =
+        user_mode_probe_ok &&
+        nova_process_run_user_fault_smoke_test(hhdm->offset);
+    console_write(user_fault_probe_ok ?
+        "Process manager: user-mode page fault recorded and contained; kernel resumed and user mappings reclaimed.\\n" :
+        "Process manager: user-mode page-fault containment test failed.\\n");
+
     /* All live mappings and TSS stacks are ready; hand off the active RSP. */
     __asm__ volatile ("cli" : : : "memory");
     nova_kstack_call_on_stack(guarded_runtime_stack.top,
