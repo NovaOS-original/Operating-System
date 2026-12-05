@@ -72,6 +72,10 @@ static int run_user_payload(uint64_t hhdm_offset,
         0x52u, 0x2du, 0x43u, 0x4fu, 0x50u, 0x59u, 0x21u, 0x7fu
     };
     uint8_t copy_back[sizeof(copy_probe)] = {0};
+    const uint8_t tail_seed[8] = {
+        0xa1u, 0xb2u, 0xc3u, 0xd4u, 0xe5u, 0xf6u, 0x17u, 0x28u
+    };
+    uint8_t tail_after_rejected_copy[sizeof(tail_seed)] = {0};
     int address_space_active = 0;
     int passed = 0;
 
@@ -142,6 +146,22 @@ static int run_user_payload(uint64_t hhdm_offset,
         goto cleanup;
     for (size_t i = 0; i < sizeof(copy_probe); ++i) {
         if (copy_back[i] != copy_probe[i])
+            goto cleanup;
+    }
+
+    /* A rejected cross-page write must not partially alter its valid prefix. */
+    const uint64_t tail_address =
+        NOVA_USER_TEST_STACK_BASE + 2u * NOVA_PAGE_SIZE - sizeof(tail_seed);
+    if (!nova_vmm_address_space_copy_to_user(
+            &space, tail_address, tail_seed, sizeof(tail_seed)) ||
+        nova_vmm_address_space_copy_to_user(
+            &space, tail_address, copy_probe, sizeof(copy_probe)) ||
+        !nova_vmm_address_space_copy_from_user(
+            &space, tail_after_rejected_copy, tail_address,
+            sizeof(tail_after_rejected_copy)))
+        goto cleanup;
+    for (size_t i = 0; i < sizeof(tail_seed); ++i) {
+        if (tail_after_rejected_copy[i] != tail_seed[i])
             goto cleanup;
     }
 
