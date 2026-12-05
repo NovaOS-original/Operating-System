@@ -34,3 +34,13 @@ int nova_vmm_region_policy_capacity_valid(uint32_t existing_pages,
     return existing_pages <= maximum_pages &&
            requested_pages <= maximum_pages - existing_pages;
 }
+
+int nova_vmm_region_policy_copy_range_valid(uint64_t base, uint64_t length,
+                                            uint64_t lower, uint64_t upper,
+                                            uint64_t maximum_length) {
+    if (lower >= upper || maximum_length == 0u || length == 0u ||
+        length > maximum_length || base < lower || base >= upper)
+        return 0;
+    /* Subtraction after checking base avoids base + length overflow. */
+    return length <= upper - base;
+}
