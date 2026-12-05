@@ -48,7 +48,7 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [ ] Additional ISA interrupt-source overrides, device IRQ delivery, and EOI/routing tests.
 - [ ] PCIe ECAM, bridge resource management and stable drivers for storage, USB, keyboard, pointer, display and audio devices.
 - [ ] VFS, read/write filesystem, mount policy, file permissions and crash-safe behavior.
-- [x] Controlled single-task ring-3 transition with RX code, RW-NX stack, scalar exit and bounded stdout-write syscalls, with tested user-mode #UD and unmapped-page #PF containment; QEMU BIOS/UEFI verifies returned values, output, CR2, task return and memory cleanup.
+- [x] Controlled single-task ring-3 transition with RX code, RW-NX stack, scalar exit and bounded stdout-write syscalls, with tested user-mode #UD, not-present #PF and write-to-RX protection-fault containment; QEMU BIOS/UEFI verifies returned values, output, CR2/error codes, task return and memory cleanup.
 - [x] Bounded copy-from/to-user helpers for registered managed frames; full-range preflight, writable checks and cross-page/rejection tests run in QEMU.
 - [ ] General ring-3 runtime and syscall ABI, arbitrary validated user-copy policy beyond managed frames, containment for all user exceptions, scheduler, multiple processes/threads and complete process isolation.
 - [ ] Init/service manager, user accounts, login/session handling and persistent configuration.
