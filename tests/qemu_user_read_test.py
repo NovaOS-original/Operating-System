@@ -82,6 +82,7 @@ def main():
             },
             sequence=2,
         )
+        time.sleep(0.07)
 
     # A successful syscall copies the key into the user buffer and write(1,...)
     # echoes it back to the serial console after the prompt.
