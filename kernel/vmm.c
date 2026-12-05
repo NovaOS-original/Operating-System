@@ -652,6 +652,16 @@ static int user_copy_range_preflight(
     return 1;
 }
 
+int nova_vmm_address_space_validate_user_range(
+    const struct nova_vmm_address_space *space, uint64_t user_address,
+    size_t length, int require_write) {
+    const uint64_t saved_flags = irq_save();
+    const int valid = user_copy_range_preflight(
+        space, user_address, length, require_write != 0);
+    irq_restore(saved_flags);
+    return valid;
+}
+
 int nova_vmm_address_space_copy_from_user(
     const struct nova_vmm_address_space *space, void *destination,
     uint64_t user_source, size_t length) {
