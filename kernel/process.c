@@ -13,13 +13,17 @@
 
 static volatile uint8_t user_context_active;
 
-/* mov eax,1; mov edi,42; int 0x80; ud2. No external pointers are accepted. */
-static const uint8_t user_test_code[] = {
+/* mov eax,1; mov edi,42; int 0x80; expected scalar exit status 42. */
+static const uint8_t user_test_syscall_code[] = {
     0xb8u, 0x01u, 0x00u, 0x00u, 0x00u,
     0xbfu, 0x2au, 0x00u, 0x00u, 0x00u,
-    0xcdu, 0x80u,
-    0x0fu, 0x0bu
+    0xcdu, 0x80u
 };
+
+/* UD2 is deliberately invalid in ring 3 and must terminate only that task. */
+static const uint8_t user_test_fault_code[] = { 0x0fu, 0x0bu };
+#define NOVA_USER_TEST_EXIT_STATUS 42u
+#define NOVA_USER_TEST_FAULT_STATUS (0x100u | 6u)
 
 extern uint64_t nova_user_context_enter(uint64_t entry, uint64_t stack);
 extern __attribute__((noreturn)) void
@@ -30,16 +34,108 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
         for (;;) __asm__ volatile ("cli; hlt");
 
     if (user_context_active &&
+        (frame->cs & 3u) == 3u &&
         frame->rax == NOVA_USER_TEST_EXIT_SYSCALL) {
         /* Exit accepts a scalar status only; no user pointer is dereferenced. */
         nova_user_context_exit(frame->rdi);
     }
 
-    /* Unknown calls are reported to the caller without dereferencing arguments. */
+    /* Unknown or kernel-origin calls do not dereference any supplied pointer. */
     frame->rax = UINT64_MAX;
 }
 
+int nova_process_handle_user_exception(
+    const struct nova_interrupt_frame *frame) {
+    /* Only #UD is recoverable in this bring-up milestone; severe CPU faults
+       continue to use the fatal exception path. */
+    if (!user_context_active || frame == NULL ||
+        (frame->cs & 3u) != 3u || frame->vector != 6u)
+        return 0;
+
+    nova_user_context_exit(NOVA_USER_TEST_FAULT_STATUS);
+}
+
+static int run_user_payload(uint64_t hhdm_offset,
+                            const uint8_t *payload, size_t payload_size,
+                            uint64_t expected_status) {
+    struct nova_vmm_address_space space = {0};
+    struct nova_vmm_user_region code_region = {0};
+    struct nova_vmm_user_region stack_region = {0};
+    uint64_t code_physical = 0u;
+    uint64_t code_status = 0u;
+    int address_space_active = 0;
+    int passed = 0;
+
+    if (hhdm_offset == 0u || payload == NULL || payload_size == 0u ||
+        payload_size > NOVA_PAGE_SIZE || user_context_active)
+        return 0;
+    if (!nova_vmm_address_space_create(&space))
+        goto cleanup;
+
+    if (!nova_vmm_address_space_alloc_region(
+            &space, NOVA_USER_TEST_CODE_BASE, 1u,
+            NOVA_VMM_USER | NOVA_VMM_EXECUTE, &code_region) ||
+        !nova_vmm_address_space_alloc_region(
+            &space, NOVA_USER_TEST_STACK_BASE, 1u,
+            NOVA_VMM_USER | NOVA_VMM_WRITE, &stack_region))
+        goto cleanup;
+
+    if (!nova_vmm_address_space_translate(
+            &space, NOVA_USER_TEST_CODE_BASE, &code_physical, NULL) ||
+        code_physical == 0u || code_physical > UINT64_MAX - hhdm_offset)
+        goto cleanup;
+
+    volatile uint8_t *destination =
+        (volatile uint8_t *)(uintptr_t)(hhdm_offset + code_physical);
+    for (size_t i = 0; i < payload_size; ++i)
+        destination[i] = payload[i];
+
+    if (!nova_vmm_address_space_activate(&space))
+        goto cleanup;
+    address_space_active = 1;
+    user_context_active = 1u;
+
+    const uint64_t user_stack =
+        NOVA_USER_TEST_STACK_BASE + NOVA_PAGE_SIZE - 16u;
+    code_status = nova_user_context_enter(
+        NOVA_USER_TEST_CODE_BASE, user_stack);
+    user_context_active = 0u;
+
+    if (!nova_vmm_address_space_activate_kernel())
+        goto cleanup;
+    address_space_active = 0;
+
+    if (code_status != expected_status)
+        goto cleanup;
+
+    passed = 1;
+
+cleanup:
+    user_context_active = 0u;
+    if (address_space_active &&
+        !nova_vmm_address_space_activate_kernel())
+        for (;;) __asm__ volatile ("cli; hlt");
+
+    if (code_region.ready &&
+        !nova_vmm_address_space_free_region(&space, &code_region))
+        for (;;) __asm__ volatile ("cli; hlt");
+    if (stack_region.ready &&
+        !nova_vmm_address_space_free_region(&space, &stack_region))
+        for (;;) __asm__ volatile ("cli; hlt");
+    if (space.ready && !nova_vmm_address_space_destroy(&space))
+        for (;;) __asm__ volatile ("cli; hlt");
+
+    return passed;
+}
+
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
+    return run_user_payload(hhdm_offset, user_test_syscall_code,
+                            sizeof(user_test_syscall_code),
+                            NOVA_USER_TEST_EXIT_STATUS) &&
+           run_user_payload(hhdm_offset, user_test_fault_code,
+                            sizeof(user_test_fault_code),
+                            NOVA_USER_TEST_FAULT_STATUS);
+}
     struct nova_vmm_address_space space = {0};
     struct nova_vmm_user_region code_region = {0};
     struct nova_vmm_user_region stack_region = {0};
