@@ -425,12 +425,16 @@ int nova_vmm_init(uint64_t offset) {
     reclaimed_page_table_count = 0;
     next_address_space_generation = 1u;
     next_user_frame_generation = 1u;
+    next_user_region_generation = 1u;
     for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
         address_space_records[i] =
             (struct vmm_address_space_record){0};
     for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i)
         user_frame_records[i] =
             (struct vmm_user_frame_record){0};
+    for (size_t i = 0; i < NOVA_VMM_USER_REGION_CAPACITY; ++i)
+        user_region_records[i] =
+            (struct vmm_user_region_record){0};
     for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
         guard_virtual_pages[i] = 0u;
 
