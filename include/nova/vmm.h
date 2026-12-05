@@ -17,9 +17,18 @@
 
 #define NOVA_VMM_ADDRESS_SPACE_CAPACITY 8u
 #define NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS 256u
+#define NOVA_VMM_USER_FRAME_CAPACITY 2048u
 
 struct nova_vmm_address_space {
     uint64_t root_physical;
+    uint64_t generation;
+    uint32_t slot;
+    uint8_t ready;
+};
+
+/* A generation-checked handle to a PMM frame managed by the user VMM. */
+struct nova_vmm_user_frame {
+    uint64_t physical_address;
     uint64_t generation;
     uint32_t slot;
     uint8_t ready;
@@ -58,7 +67,14 @@ int nova_vmm_address_space_create(struct nova_vmm_address_space *space);
 int nova_vmm_address_space_translate(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t *physical_address, uint64_t *effective_flags);
-/* Map a caller-owned physical frame into a clone's reserved user aperture. */
+/* Allocate a zeroed, reference-counted PMM frame for user mappings. */
+int nova_vmm_user_frame_alloc(struct nova_vmm_user_frame *frame);
+/* Request frame release; actual PMM free is deferred until its last mapping leaves. */
+int nova_vmm_user_frame_release(struct nova_vmm_user_frame *frame);
+/* Read the live mapping-reference count and deferred-release state. */
+int nova_vmm_user_frame_query(const struct nova_vmm_user_frame *frame,
+                             uint32_t *references, uint8_t *release_pending);
+/* Map a physical frame into a clone. Managed user frames are automatically retained. */
 int nova_vmm_address_space_map(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t physical_address, uint64_t flags);
