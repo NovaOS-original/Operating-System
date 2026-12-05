@@ -842,7 +842,8 @@ static int verify_vmm_address_space_user_mapping(
         goto cleanup;
     }
 
-    if (!nova_vmm_address_space_activate(&second_space)) {
+    if (!nova_vmm_address_space_activate_kernel() ||
+        !nova_vmm_address_space_activate(&second_space)) {
         failure_stage = 16u;
         goto cleanup;
     }
@@ -866,7 +867,8 @@ static int verify_vmm_address_space_user_mapping(
         goto cleanup;
     }
 
-    if (!nova_vmm_address_space_activate(space)) {
+    if (!nova_vmm_address_space_activate_kernel() ||
+        !nova_vmm_address_space_activate(space)) {
         failure_stage = 20u;
         goto cleanup;
     }
