@@ -953,12 +953,15 @@ static int verify_vmm_address_space_user_region(
     const struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
     const uint64_t base = NOVA_VMM_USER_BASE + 0x00100000ull;
     const uint32_t page_count = 4u;
+    struct nova_vmm_address_space second_space = {0};
     struct nova_vmm_user_region region = {0};
     struct nova_vmm_user_region stale_region = {0};
+    struct nova_vmm_user_region second_region = {0};
     struct nova_vmm_user_region overlapping_region = {0};
     struct nova_vmm_user_region reused_region = {0};
     struct nova_vmm_user_frame rejected_frame = {0};
     uint64_t physical[4] = {0};
+    uint64_t second_physical[4] = {0};
     uint64_t failure_stage = 0u;
     int active = 0;
     int passed = 0;
@@ -974,7 +977,16 @@ static int verify_vmm_address_space_user_region(
     }
     stale_region = region;
 
-    /* A region owns its entire virtual interval, not only the first page. */
+    /* The same virtual range is allowed in a separate address-space root. */
+    if (!nova_vmm_address_space_create(&second_space) ||
+        !nova_vmm_address_space_alloc_region(
+            &second_space, base, page_count,
+            NOVA_VMM_USER | NOVA_VMM_WRITE, &second_region)) {
+        failure_stage = 2u;
+        goto cleanup;
+    }
+
+    /* A region owns its entire virtual interval, not only its first page. */
     if (nova_vmm_address_space_alloc_region(
             space, base + NOVA_PAGE_SIZE, 1u,
             NOVA_VMM_USER | NOVA_VMM_WRITE, &overlapping_region) ||
@@ -984,58 +996,75 @@ static int verify_vmm_address_space_user_region(
         nova_vmm_address_space_alloc_region(
             space, base, 0u, NOVA_VMM_USER | NOVA_VMM_WRITE,
             &overlapping_region)) {
-        failure_stage = 2u;
+        failure_stage = 3u;
         goto cleanup;
     }
 
     for (uint32_t i = 0; i < page_count; ++i) {
         const uint64_t address = base + (uint64_t)i * NOVA_PAGE_SIZE;
         uint64_t effective_flags = 0u;
+        uint64_t second_flags = 0u;
         if (!nova_vmm_address_space_translate(
                 space, address, &physical[i], &effective_flags) ||
             physical[i] == 0u ||
             (effective_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
                 (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
-            (effective_flags & NOVA_VMM_EXECUTE) != 0u) {
-            failure_stage = 3u;
+            (effective_flags & NOVA_VMM_EXECUTE) != 0u ||
+            !nova_vmm_address_space_translate(
+                &second_space, address, &second_physical[i], &second_flags) ||
+            second_physical[i] == 0u ||
+            second_physical[i] == physical[i] ||
+            (second_flags & NOVA_VMM_USER) == 0u) {
+            failure_stage = 4u;
             goto cleanup;
         }
         for (uint32_t prior = 0; prior < i; ++prior) {
-            if (physical[prior] == physical[i]) {
-                failure_stage = 4u;
+            if (physical[prior] == physical[i] ||
+                second_physical[prior] == second_physical[i]) {
+                failure_stage = 5u;
+                goto cleanup;
+            }
+        }
+        for (uint32_t prior = 0; prior < page_count; ++prior) {
+            if (second_physical[i] == physical[prior]) {
+                failure_stage = 6u;
                 goto cleanup;
             }
         }
         if (physical[i] > UINT64_MAX - hhdm_offset ||
-            *(volatile uint64_t *)(uintptr_t)(hhdm_offset + physical[i]) != 0u) {
-            failure_stage = 5u;
+            second_physical[i] > UINT64_MAX - hhdm_offset ||
+            *(volatile uint64_t *)(uintptr_t)(hhdm_offset + physical[i]) != 0u ||
+            *(volatile uint64_t *)(uintptr_t)
+                (hhdm_offset + second_physical[i]) != 0u) {
+            failure_stage = 7u;
             goto cleanup;
         }
     }
 
     /* Generic single-page APIs cannot silently mutate region ownership. */
-    if (nova_vmm_address_space_unmap(space, base, &physical[0]) ||
+    uint64_t unmapped_physical = 0u;
+    if (nova_vmm_address_space_unmap(space, base, &unmapped_physical) ||
         nova_vmm_address_space_protect(space, base, NOVA_VMM_USER)) {
-        failure_stage = 6u;
+        failure_stage = 8u;
         goto cleanup;
     }
     if (!nova_vmm_user_frame_alloc(&rejected_frame)) {
-        failure_stage = 7u;
+        failure_stage = 9u;
         goto cleanup;
     }
     if (nova_vmm_address_space_map(
             space, base, rejected_frame.physical_address,
             NOVA_VMM_USER | NOVA_VMM_WRITE)) {
-        failure_stage = 8u;
+        failure_stage = 10u;
         goto cleanup;
     }
     if (!nova_vmm_user_frame_release(&rejected_frame)) {
-        failure_stage = 9u;
+        failure_stage = 11u;
         goto cleanup;
     }
 
     if (!nova_vmm_address_space_activate(space)) {
-        failure_stage = 10u;
+        failure_stage = 12u;
         goto cleanup;
     }
     active = 1;
@@ -1044,19 +1073,62 @@ static int verify_vmm_address_space_user_region(
             (base + (uint64_t)i * NOVA_PAGE_SIZE);
         const uint64_t pattern = 0x4e4f564152454700ull | (uint64_t)i;
         if (user_page[0] != 0u) {
-            failure_stage = 11u;
+            failure_stage = 13u;
             goto cleanup;
         }
         user_page[0] = pattern;
         if (user_page[0] != pattern ||
             *(volatile uint64_t *)(uintptr_t)(hhdm_offset + physical[i]) !=
                 pattern) {
-            failure_stage = 12u;
+            failure_stage = 14u;
             goto cleanup;
         }
     }
 
-    /* Region release must remove every leaf and reclaim every managed frame. */
+    /* In the second root, the same virtual addresses expose separate pages. */
+    if (!nova_vmm_address_space_activate_kernel() ||
+        !nova_vmm_address_space_activate(&second_space)) {
+        failure_stage = 15u;
+        goto cleanup;
+    }
+    active = 1;
+    for (uint32_t i = 0; i < page_count; ++i) {
+        volatile uint64_t *user_page = (volatile uint64_t *)(uintptr_t)
+            (base + (uint64_t)i * NOVA_PAGE_SIZE);
+        const uint64_t pattern = 0x5345434f4e440000ull | (uint64_t)i;
+        if (user_page[0] != 0u) {
+            failure_stage = 16u;
+            goto cleanup;
+        }
+        user_page[0] = pattern;
+        if (user_page[0] != pattern ||
+            *(volatile uint64_t *)(uintptr_t)
+                (hhdm_offset + second_physical[i]) != pattern) {
+            failure_stage = 17u;
+            goto cleanup;
+        }
+    }
+
+    /* Switching back must reveal the first root's unmodified data. */
+    if (!nova_vmm_address_space_activate_kernel() ||
+        !nova_vmm_address_space_activate(space)) {
+        failure_stage = 18u;
+        goto cleanup;
+    }
+    active = 1;
+    for (uint32_t i = 0; i < page_count; ++i) {
+        volatile uint64_t *user_page = (volatile uint64_t *)(uintptr_t)
+            (base + (uint64_t)i * NOVA_PAGE_SIZE);
+        if (user_page[0] != (0x4e4f564152454700ull | (uint64_t)i)) {
+            failure_stage = 19u;
+            goto cleanup;
+        }
+    }
+    if (!nova_vmm_address_space_activate_kernel())
+        stop_machine();
+    active = 0;
+
+    /* Region release removes every mapping and makes stale handles unusable. */
     uint64_t removed_translation = 0u;
     if (!nova_vmm_address_space_free_region(space, &region) ||
         region.ready ||
@@ -1064,27 +1136,32 @@ static int verify_vmm_address_space_user_region(
             space, base, &removed_translation, NULL) ||
         nova_vmm_address_space_translate(
             space, base + (uint64_t)(page_count - 1u) * NOVA_PAGE_SIZE,
-            &removed_translation, NULL)) {
-        failure_stage = 13u;
-        goto cleanup;
-    }
-    if (nova_vmm_address_space_free_region(space, &stale_region)) {
-        failure_stage = 14u;
+            &removed_translation, NULL) ||
+        nova_vmm_address_space_free_region(space, &stale_region)) {
+        failure_stage = 20u;
         goto cleanup;
     }
 
-    /* A reused registry slot gets a different generation; stale copies stay invalid. */
+    /* Slot reuse must increment the generation and reject the stale copy. */
     if (!nova_vmm_address_space_alloc_region(
             space, base, 2u, NOVA_VMM_USER | NOVA_VMM_WRITE,
             &reused_region) ||
         reused_region.slot != stale_region.slot ||
         reused_region.generation == stale_region.generation ||
         nova_vmm_address_space_free_region(space, &stale_region)) {
-        failure_stage = 15u;
+        failure_stage = 21u;
         goto cleanup;
     }
     if (!nova_vmm_address_space_free_region(space, &reused_region)) {
-        failure_stage = 16u;
+        failure_stage = 22u;
+        goto cleanup;
+    }
+    if (!nova_vmm_address_space_free_region(&second_space, &second_region)) {
+        failure_stage = 23u;
+        goto cleanup;
+    }
+    if (!nova_vmm_address_space_destroy(&second_space)) {
+        failure_stage = 24u;
         goto cleanup;
     }
 
@@ -1099,9 +1176,16 @@ cleanup:
     if (reused_region.ready &&
         !nova_vmm_address_space_free_region(space, &reused_region))
         stop_machine();
+    if (second_region.ready &&
+        !nova_vmm_address_space_free_region(&second_space, &second_region))
+        stop_machine();
+    if (second_space.ready &&
+        !nova_vmm_address_space_destroy(&second_space))
+        stop_machine();
     if (rejected_frame.ready &&
         !nova_vmm_user_frame_release(&rejected_frame))
         stop_machine();
+
     if (failure_stage != 0u) {
         console_write("User region probe failed at stage ");
         print_unsigned(failure_stage);
