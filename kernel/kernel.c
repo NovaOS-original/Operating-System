@@ -1197,7 +1197,7 @@ cleanup:
 
 static int verify_vmm_kernel_mapping_propagation(
     const struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
-    const uint64_t virtual_address = 0x0000500000000000ull;
+    const uint64_t virtual_address = 0xfffffe0000000000ull;
     void *page = NULL;
     uint64_t physical_address = 0u;
     uint64_t translated = 0u;
@@ -1223,9 +1223,12 @@ static int verify_vmm_kernel_mapping_propagation(
 
     /* The chosen PML4 slot was absent when the address space was cloned. */
     if (nova_vmm_address_space_translate(
-            space, virtual_address, &translated, NULL) ||
-        !nova_vmm_map(virtual_address, physical_address, NOVA_VMM_WRITE)) {
+            space, virtual_address, &translated, NULL)) {
         failure_stage = 3u;
+        goto cleanup;
+    }
+    if (!nova_vmm_map(virtual_address, physical_address, NOVA_VMM_WRITE)) {
+        failure_stage = 4u;
         goto cleanup;
     }
     mapped = 1;
