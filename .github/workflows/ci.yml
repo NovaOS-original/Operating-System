@@ -42,7 +42,7 @@ jobs:
              grep -q "Virtual-memory manager: reserved user PML4 aperture rejects mappings through the kernel-only VMM API" build/qemu-serial.log && \
              grep -q "Virtual-memory manager: isolated per-space user map/protect/unmap and caller-owned frame contract verified" build/qemu-serial.log && \
              grep -q "User frames: generation-checked allocation, cross-address-space references and deferred release verified" build/qemu-serial.log && \
-             grep -q "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, isolation and atomic reclaim verified" build/qemu-serial.log && \
+             grep -q "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, cross-address-space isolation and region-wide reclaim verified" build/qemu-serial.log && \
              grep -q "Virtual-memory manager: cloned kernel root, shared supervisor mappings, CR3 switch/restore and root reclamation verified" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
