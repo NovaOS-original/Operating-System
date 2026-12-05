@@ -1197,7 +1197,7 @@ cleanup:
 
 static int verify_vmm_kernel_mapping_propagation(
     const struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
-    const uint64_t virtual_address = 0xfffffe0000000000ull;
+    const uint64_t virtual_address = 0xffffff0000000000ull;
     void *page = NULL;
     uint64_t physical_address = 0u;
     uint64_t translated = 0u;
