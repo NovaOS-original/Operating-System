@@ -420,7 +420,8 @@ int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
                             sizeof(user_test_syscall_code),
                             NOVA_USER_TEST_EXIT_STATUS, 0u, 0u, NOVA_PROCESS_EXITED) &&
            run_user_payload(hhdm_offset, write_payload, write_payload_size,
-                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u) &&
+                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u,
+                            NOVA_PROCESS_EXITED) &&
            run_user_payload(hhdm_offset, user_test_fault_code,
                             sizeof(user_test_fault_code),
                             NOVA_USER_TEST_FAULT_STATUS, 0u, 0u, NOVA_PROCESS_FAULTED) &&
