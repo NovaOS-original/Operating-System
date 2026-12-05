@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+#define NOVA_GDT_USER_CODE_SELECTOR 0x2bu
+#define NOVA_GDT_USER_DATA_SELECTOR 0x33u
+
 /* Pure descriptor/IST helpers shared with host-side unit tests. */
 int nova_gdt_pack_tss_descriptor(uint64_t base, uint32_t limit,
                                  uint64_t *low, uint64_t *high);
