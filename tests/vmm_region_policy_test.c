@@ -41,6 +41,23 @@ int main(void) {
     assert(!nova_vmm_region_policy_capacity_valid(250u, 7u, 256u));
     assert(!nova_vmm_region_policy_capacity_valid(257u, 0u, 256u));
 
-    puts("NOVA multi-page user-region policy tests passed.");
+    assert(nova_vmm_region_policy_copy_range_valid(
+        USER_BASE, 1u, USER_BASE, USER_LIMIT, 1024u));
+    assert(nova_vmm_region_policy_copy_range_valid(
+        USER_LIMIT - 16u, 16u, USER_BASE, USER_LIMIT, 1024u));
+    assert(!nova_vmm_region_policy_copy_range_valid(
+        USER_LIMIT - 8u, 16u, USER_BASE, USER_LIMIT, 1024u));
+    assert(!nova_vmm_region_policy_copy_range_valid(
+        USER_BASE - 1u, 1u, USER_BASE, USER_LIMIT, 1024u));
+    assert(!nova_vmm_region_policy_copy_range_valid(
+        USER_BASE, 0u, USER_BASE, USER_LIMIT, 1024u));
+    assert(!nova_vmm_region_policy_copy_range_valid(
+        USER_BASE, 1025u, USER_BASE, USER_LIMIT, 1024u));
+    assert(!nova_vmm_region_policy_copy_range_valid(
+        UINT64_MAX - 4u, 16u, USER_BASE, UINT64_MAX, 1024u));
+    assert(!nova_vmm_region_policy_copy_range_valid(
+        USER_BASE, 1u, USER_BASE, USER_BASE, 1024u));
+
+    puts("NOVA multi-page user-region and copy-range policy tests passed.");
     return 0;
 }
