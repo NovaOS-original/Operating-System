@@ -716,6 +716,8 @@ static int verify_vmm_address_space_user_mapping(
     int first_mapping = 0;
     int alias_mapping = 0;
     int second_mapping = 0;
+    uint32_t references = 0u;
+    uint8_t release_pending = 0u;
     int checks_ok = nova_vmm_user_frame_alloc(&frame);
     if (!checks_ok)
         return 0;
@@ -750,8 +752,6 @@ static int verify_vmm_address_space_user_mapping(
         NOVA_VMM_USER | NOVA_VMM_WRITE);
 
     checks_ok = first_mapping && alias_mapping && second_mapping;
-    uint32_t references = 0u;
-    uint8_t release_pending = 0u;
     checks_ok = checks_ok && nova_vmm_user_frame_query(
         &frame, &references, &release_pending) &&
         references == 3u && release_pending == 0u;
