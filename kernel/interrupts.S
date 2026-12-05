@@ -69,6 +69,7 @@ ISR_NOERR 46
 ISR_NOERR 47
 ISR_NOERR 64
 ISR_NOERR 65
+ISR_NOERR 128
 ISR_NOERR 255
 
 .type isr_common, @function
@@ -89,11 +90,24 @@ isr_common:
     pushq %r13
     pushq %r14
     pushq %r15
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
     movq %rsp, %rdi
     movq %rsp, %r12
     andq $-16, %rsp
     call nova_interrupt_dispatch
     movq %r12, %rsp
+    /* Restore data selectors for the interrupted privilege level. */
+    testb $3, 144(%r12)
+    jz 1f
+    movw $0x33, %ax
+    jmp 2f
+1:
+    movw $0x10, %ax
+2:
+    movw %ax, %ds
+    movw %ax, %es
     popq %r15
     popq %r14
     popq %r13
