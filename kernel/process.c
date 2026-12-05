@@ -15,6 +15,7 @@
 static volatile uint8_t user_context_active;
 static struct nova_vmm_address_space active_user_space;
 static volatile uint64_t user_last_fault_address;
+static volatile uint64_t user_last_fault_error_code;
 
 static const char user_write_message[] =
     "NOVA USER WRITE SYSCALL VERIFIED\n";
@@ -86,6 +87,20 @@ static const uint8_t user_test_pagefault_code[] = {
     0x48u, 0x8bu, 0x00u
 };
 
+/* Try to write to the RX code page: P=1, W=1 and U=1 in the #PF code. */
+static const uint8_t user_test_protection_fault_code[] = {
+    0x48u, 0xb8u,
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 0),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 8),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 16),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 24),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 32),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 40),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 48),
+    (uint8_t)(NOVA_USER_TEST_CODE_BASE >> 56),
+    0xc6u, 0x00u, 0x90u
+};
+
 extern uint64_t nova_user_context_enter(uint64_t entry, uint64_t stack);
 extern __attribute__((noreturn)) void
 nova_user_context_exit(uint64_t status);
@@ -144,6 +159,7 @@ int nova_process_handle_user_exception(
     if (frame->vector == 6u) {
         /* The controlled invalid-opcode probe is a contained task exception. */
         user_last_fault_address = 0u;
+        user_last_fault_error_code = 0u;
         nova_user_context_exit(NOVA_USER_TEST_FAULT_STATUS);
     }
 
@@ -153,6 +169,7 @@ int nova_process_handle_user_exception(
         uint64_t fault_address = 0u;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(fault_address));
         user_last_fault_address = fault_address;
+        user_last_fault_error_code = frame->error_code;
         nova_user_context_exit(NOVA_USER_TEST_PAGEFAULT_STATUS);
     }
 
@@ -164,7 +181,8 @@ int nova_process_handle_user_exception(
 static int run_user_payload(uint64_t hhdm_offset,
                             const uint8_t *payload, size_t payload_size,
                             uint64_t expected_status,
-                            uint64_t expected_fault_address) {
+                            uint64_t expected_fault_address,
+                            uint64_t expected_fault_error_code) {
     struct nova_vmm_address_space space = {0};
     struct nova_vmm_user_region code_region = {0};
     struct nova_vmm_user_region stack_region = {0};
@@ -283,6 +301,7 @@ static int run_user_payload(uint64_t hhdm_offset,
     address_space_active = 1;
     active_user_space = space;
     user_last_fault_address = 0u;
+    user_last_fault_error_code = 0u;
     user_context_active = 1u;
 
     const uint64_t user_stack =
@@ -297,7 +316,8 @@ static int run_user_payload(uint64_t hhdm_offset,
     address_space_active = 0;
 
     if (code_status != expected_status ||
-        user_last_fault_address != expected_fault_address)
+        user_last_fault_address != expected_fault_address ||
+        user_last_fault_error_code != expected_fault_error_code)
         goto cleanup;
 
     passed = 1;
@@ -330,14 +350,18 @@ int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
 
     return run_user_payload(hhdm_offset, user_test_syscall_code,
                             sizeof(user_test_syscall_code),
-                            NOVA_USER_TEST_EXIT_STATUS, 0u) &&
+                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u) &&
            run_user_payload(hhdm_offset, write_payload, write_payload_size,
-                            NOVA_USER_TEST_EXIT_STATUS, 0u) &&
+                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u) &&
            run_user_payload(hhdm_offset, user_test_fault_code,
                             sizeof(user_test_fault_code),
-                            NOVA_USER_TEST_FAULT_STATUS, 0u) &&
+                            NOVA_USER_TEST_FAULT_STATUS, 0u, 0u) &&
            run_user_payload(hhdm_offset, user_test_pagefault_code,
                             sizeof(user_test_pagefault_code),
                             NOVA_USER_TEST_PAGEFAULT_STATUS,
-                            NOVA_USER_TEST_UNMAPPED_ADDRESS);
+                            NOVA_USER_TEST_UNMAPPED_ADDRESS, 0x04u) &&
+           run_user_payload(hhdm_offset, user_test_protection_fault_code,
+                            sizeof(user_test_protection_fault_code),
+                            NOVA_USER_TEST_PAGEFAULT_STATUS,
+                            NOVA_USER_TEST_CODE_BASE, 0x07u);
 }
