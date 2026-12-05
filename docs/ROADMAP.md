@@ -76,7 +76,7 @@
 - [ ] Writable filesystem, mount permissions and crash-safe writes
 
 ## M5 — Userspace and execution
-- [x] Minimal single-task ring-3 transition with separate RX user code/RW-NX user stack, DPL3 int 0x80 exit and bounded stdout-write syscalls; contain tested user-mode #UD and unmapped-page #PF faults, record CR2, verify exit status/write length/output and reclaim task on QEMU BIOS/UEFI
+- [x] Minimal single-task ring-3 transition with separate RX user code/RW-NX user stack, DPL3 int 0x80 exit and bounded stdout-write syscalls; contain tested user-mode #UD, not-present #PF and write-to-RX protection faults, record/verify CR2 and error codes, return from task and reclaim it on QEMU BIOS/UEFI
 - [x] Bounded copy-from/to-user helpers preflight every page, require registered managed frames and writable permissions for writes; QEMU verifies a cross-page copy and rejects RX destinations, unmapped pages, over-limit lengths and aperture overflow
 - [ ] Broader syscall ABI (filesystem, process, time and device calls), broader user-fault isolation, process lifecycle and scheduling
 - [ ] Scheduler, process isolation and capabilities
