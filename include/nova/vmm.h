@@ -26,7 +26,8 @@ struct nova_vmm_address_space {
     uint8_t ready;
 };
 
-/* A generation-checked handle to a PMM frame managed by the user VMM. */
+/* A generation-checked handle to a PMM frame managed by the user VMM.
+   Initialize new handles with {0}; stale copies are rejected after release. */
 struct nova_vmm_user_frame {
     uint64_t physical_address;
     uint64_t generation;
@@ -67,7 +68,7 @@ int nova_vmm_address_space_create(struct nova_vmm_address_space *space);
 int nova_vmm_address_space_translate(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t *physical_address, uint64_t *effective_flags);
-/* Allocate a zeroed, reference-counted PMM frame for user mappings. */
+/* Allocate a zeroed, reference-counted PMM frame; pass a zero-initialized handle. */
 int nova_vmm_user_frame_alloc(struct nova_vmm_user_frame *frame);
 /* Request frame release; actual PMM free is deferred until its last mapping leaves. */
 int nova_vmm_user_frame_release(struct nova_vmm_user_frame *frame);
@@ -82,7 +83,8 @@ int nova_vmm_address_space_map(
 int nova_vmm_address_space_protect(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t flags);
-/* Remove a user mapping and return its caller-owned physical frame address. */
+/* Remove a user mapping and return its physical frame address. A managed frame
+   may be reclaimed here if release was requested and this was its final mapping. */
 int nova_vmm_address_space_unmap(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t *physical_address);
