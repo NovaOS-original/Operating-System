@@ -85,15 +85,16 @@ def main():
 
     # A successful syscall copies the key into the user buffer and write(1,...)
     # echoes it back to the serial console after the prompt.
-    contents = wait_for_log(args.log, "NOVA USER READ BYTE: x", args.timeout)
-    if "Process manager: CPL3 exit/read/write" not in contents:
-        # The process-manager boot message is later in the same serial stream;
-        # give the guest a short opportunity to finish cleanup and print it.
-        contents = wait_for_log(
-            args.log,
-            "Process manager: CPL3 exit/read/write",
-            args.timeout,
-        )
+    wait_for_log(
+        args.log,
+        "NOVA USER READ BYTE: x",
+        args.timeout,
+    )
+    contents = wait_for_log(
+        args.log,
+        "Process manager: CPL3 read/write/exit",
+        args.timeout,
+    )
     print("QEMU ring-3 stdin read syscall passed: keyboard 'x' reached the managed user buffer and was echoed.")
 
 
