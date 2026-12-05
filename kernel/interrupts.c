@@ -159,6 +159,9 @@ void nova_interrupt_dispatch(struct nova_interrupt_frame *frame) {
     }
 
     if (frame->vector < 32u || frame->vector >= 48u) {
+        if ((frame->cs & 3u) == 3u &&
+            nova_process_handle_user_exception(frame))
+            return;
         fatal_exception(frame);
     }
 
