@@ -18,6 +18,7 @@
 #define NOVA_VMM_ADDRESS_SPACE_CAPACITY 8u
 #define NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS 256u
 #define NOVA_VMM_USER_FRAME_CAPACITY 2048u
+#define NOVA_VMM_USER_REGION_CAPACITY 32u
 
 struct nova_vmm_address_space {
     uint64_t root_physical;
@@ -31,6 +32,15 @@ struct nova_vmm_address_space {
 struct nova_vmm_user_frame {
     uint64_t physical_address;
     uint64_t generation;
+    uint32_t slot;
+    uint8_t ready;
+};
+
+/* Generation-checked handle for one eagerly-backed multi-page user region. */
+struct nova_vmm_user_region {
+    uint64_t base;
+    uint64_t generation;
+    uint32_t page_count;
     uint32_t slot;
     uint8_t ready;
 };
@@ -79,6 +89,17 @@ int nova_vmm_user_frame_query(const struct nova_vmm_user_frame *frame,
 int nova_vmm_address_space_map_frame(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     const struct nova_vmm_user_frame *frame, uint64_t flags);
+/* Allocate and map a bounded multi-page region using managed zeroed frames.
+   The entire range is reserved atomically; each frame is reclaimed on free. */
+int nova_vmm_address_space_alloc_region(
+    const struct nova_vmm_address_space *space, uint64_t base,
+    uint32_t page_count, uint64_t flags,
+    struct nova_vmm_user_region *region);
+/* Unmap every page in a region, reclaim managed frames and invalidate its handle. */
+int nova_vmm_address_space_free_region(
+    const struct nova_vmm_address_space *space,
+    struct nova_vmm_user_region *region);
+
 /* Map a caller-owned physical frame; registered managed frames are retained too. */
 int nova_vmm_address_space_map(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
