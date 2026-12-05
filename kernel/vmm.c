@@ -638,8 +638,7 @@ int nova_vmm_address_space_activate(
         return 0;
 
     volatile uint64_t *new_root = table_from_physical(space->root_physical);
-    if (new_root == NULL ||
-        new_root[NOVA_VMM_USER_PML4_INDEX] != 0u)
+    if (new_root == NULL)
         return 0;
 
     const uint64_t saved_flags = irq_save();
