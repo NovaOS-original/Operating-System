@@ -5,7 +5,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 ## Platform and boot
 - [ ] Document the exact supported x86_64 CPU baseline and required extensions.
 - [ ] Complete separate architecture ports and CI for any additional promised target (AArch64, RISC-V 64, etc.). Do not advertise "all processors".
-- [ ] Verify BIOS and UEFI boot paths; recovery and panic behavior must be deterministic.
+- [x] Verify the hybrid Limine ISO boots under QEMU BIOS and OVMF UEFI; CI checks kernel, VMM and shell markers on both paths.
+- [ ] Verify BIOS and UEFI boot in Oracle VirtualBox on documented versions/settings; test recovery and panic behavior deterministically.
 - [x] Kernel GDT/TSS and 256-entry IDT with IST1/IST2/IST3 for double fault, NMI and page fault.
 - [x] Local xAPIC software enablement with MADT/MSR base validation and a UC PAT-backed MMIO mapping; vector 255 is handled as spurious.
 - [x] IOAPIC controllers discovered through UC MMIO; IDs, versions and GSI ranges validated; all available redirection entries verified masked.
@@ -70,7 +71,8 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 
 ## Automated and manual test evidence
 - [ ] Host-side unit/integration tests for memory, VFS, parsers, syscall validation and crypto.
-- [ ] QEMU BIOS and UEFI automated boot and interactive shell tests.
+- [x] QEMU BIOS and OVMF UEFI automated boot smoke tests of the hybrid ISO, with kernel and VMM boot markers.
+- [ ] Interactive shell tests, including keyboard input on BIOS and UEFI boot paths.
 - [ ] QEMU regression suites for CPU faults, memory exhaustion, storage and networking.
 - [ ] Repeatable CI artifacts: kernel, ISO, logs, test results and checksums.
 - [ ] Only after all the above pass: Oracle VirtualBox BIOS/UEFI acceptance and snapshots on documented host configurations.

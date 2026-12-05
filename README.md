@@ -13,7 +13,7 @@ NOVA OS is an independent operating-system research project. Its current impleme
 - Local xAPIC MMIO initialization, spurious-vector handling, and a PIT-calibrated 100 Hz periodic local APIC timer on vector 0x40
 - IOAPIC UC MMIO discovery and validation; all redirection entries start masked, and only the PS/2 keyboard IRQ1 route is enabled
 - First routed PS/2 keyboard interrupt: ACPI-resolved IRQ1/GSI to vector 0x41, bounded scan-code queue and local APIC EOI
-- Host-side policy tests, QEMU BIOS boot, page-fault IST3 and double-fault IST1 checks, QMP keyboard-input test, shared page-table reclamation, protection updates, guard-registry exhaustion/reuse, generic guard faults, lower/upper heap boundary faults, guarded kernel-stack allocation/reuse, active TSS IST1/2/3 handoff, QMP-injected NMI/IST2 test, guarded runtime shell-stack switch, isolated guarded TSS RSP0 setup, RSP0 boundary-fault tests and live stack/IST guard-fault tests
+- Host-side policy tests, QEMU BIOS and OVMF UEFI boot tests of the hybrid ISO, page-fault IST3 and double-fault IST1 checks, QMP keyboard-input test, shared page-table reclamation, protection updates, guard-registry exhaustion/reuse, generic guard faults, lower/upper heap boundary faults, guarded kernel-stack allocation/reuse, active TSS IST1/2/3 handoff, QMP-injected NMI/IST2 test, guarded runtime shell-stack switch, isolated guarded TSS RSP0 setup, RSP0 boundary-fault tests and live stack/IST guard-fault tests
 
 The APIC timer is a local timer source. The keyboard is the first device interrupt routed through the IOAPIC; NOVA enables only IRQ1 and keeps all other device routes masked. The controller command byte is verified while the IOAPIC route is still masked, before route unmasking. QEMU CI verifies the keyboard path and the page-fault/double-fault IST handlers. The PIT remains active as the calibration reference and fallback. Mouse, storage, display, network and other device interrupts, PCIe ECAM, IPI/SMP, filesystems, USB, userspace, application compatibility and desktop remain future work. The VMM now includes bounded multi-page user regions backed by separately allocated, zeroed managed frames, with overlap/range checks and region-wide reclamation verified in QEMU.
 
@@ -38,7 +38,7 @@ The `lapic` report includes local timer calibration and status. The `ioapic` rep
 
 ## Oracle VirtualBox status
 
-**Do not start VirtualBox acceptance testing yet.** The release gate still includes additional IOAPIC device IRQ delivery and EOI tests, SMP, storage/filesystems, USB and device drivers, ring-3 execution and process isolation, networking/security, compatibility layers, graphics desktop and BIOS/UEFI/physical-hardware validation. See [docs/RELEASE-GATE.md](docs/RELEASE-GATE.md).
+**Do not start VirtualBox acceptance testing yet.** GitHub Actions now boots the hybrid ISO under both QEMU BIOS and OVMF UEFI, but this is not an Oracle VirtualBox acceptance run. The release gate still includes additional IOAPIC device IRQ delivery and EOI tests, SMP, storage/filesystems, USB and device drivers, ring-3 execution and process isolation, networking/security, compatibility layers, graphics desktop, physical-hardware validation and an actual VirtualBox BIOS/UEFI test matrix. See [docs/RELEASE-GATE.md](docs/RELEASE-GATE.md).
 
 ## Compatibility and security
 
