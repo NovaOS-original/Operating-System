@@ -4,6 +4,7 @@
 #include "nova/vmm.h"
 #include "nova/vmm_guard_policy.h"
 #include "nova/user_frame_policy.h"
+#include "nova/vmm_region_policy.h"
 
 #define X86_PAGE_PRESENT (1ull << 0)
 #define X86_PAGE_WRITE   (1ull << 1)
@@ -45,6 +46,19 @@ struct vmm_user_frame_record {
 };
 static struct vmm_user_frame_record
     user_frame_records[NOVA_VMM_USER_FRAME_CAPACITY];
+struct vmm_user_region_record {
+    uint64_t base;
+    uint64_t generation;
+    uint64_t address_space_generation;
+    uint64_t flags;
+    uint32_t page_count;
+    uint32_t mapped_page_count;
+    uint32_t address_space_slot;
+    uint8_t ready;
+};
+static struct vmm_user_region_record
+    user_region_records[NOVA_VMM_USER_REGION_CAPACITY];
+static uint64_t next_user_region_generation = 1u;
 static uint64_t next_user_frame_generation = 1u;
 static uint64_t next_address_space_generation = 1u;
 static uint64_t map_operations;
@@ -411,12 +425,16 @@ int nova_vmm_init(uint64_t offset) {
     reclaimed_page_table_count = 0;
     next_address_space_generation = 1u;
     next_user_frame_generation = 1u;
+    next_user_region_generation = 1u;
     for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
         address_space_records[i] =
             (struct vmm_address_space_record){0};
     for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i)
         user_frame_records[i] =
             (struct vmm_user_frame_record){0};
+    for (size_t i = 0; i < NOVA_VMM_USER_REGION_CAPACITY; ++i)
+        user_region_records[i] =
+            (struct vmm_user_region_record){0};
     for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
         guard_virtual_pages[i] = 0u;
 
@@ -436,6 +454,43 @@ static int address_space_handle_valid(
     return record->ready &&
            record->root_physical == space->root_physical &&
            record->generation == space->generation;
+}
+
+static size_t user_region_find_for_address(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address) {
+    if (space == NULL || space->slot >= NOVA_VMM_ADDRESS_SPACE_CAPACITY)
+        return NOVA_VMM_USER_REGION_CAPACITY;
+    for (size_t i = 0; i < NOVA_VMM_USER_REGION_CAPACITY; ++i) {
+        const struct vmm_user_region_record *record = &user_region_records[i];
+        if (!record->ready ||
+            record->address_space_slot != space->slot ||
+            record->address_space_generation != space->generation)
+            continue;
+        const uint64_t length = (uint64_t)record->page_count * X86_PAGE_SIZE;
+        if (virtual_address >= record->base &&
+            virtual_address - record->base < length)
+            return i;
+    }
+    return NOVA_VMM_USER_REGION_CAPACITY;
+}
+
+static int user_region_handle_valid(
+    const struct nova_vmm_address_space *space,
+    const struct nova_vmm_user_region *region) {
+    if (!address_space_handle_valid(space) || region == NULL ||
+        !region->ready || region->slot >= NOVA_VMM_USER_REGION_CAPACITY ||
+        region->base == 0u || region->generation == 0u ||
+        region->page_count == 0u)
+        return 0;
+    const struct vmm_user_region_record *record =
+        &user_region_records[region->slot];
+    return record->ready &&
+           record->base == region->base &&
+           record->generation == region->generation &&
+           record->page_count == region->page_count &&
+           record->address_space_slot == space->slot &&
+           record->address_space_generation == space->generation &&
+           record->mapped_page_count <= record->page_count;
 }
 
 int nova_vmm_address_space_create(struct nova_vmm_address_space *space) {
@@ -617,9 +672,10 @@ int nova_vmm_address_space_map_frame(
     return mapped;
 }
 
-int nova_vmm_address_space_map(
+static int address_space_map_internal(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
-    uint64_t physical_address, uint64_t flags) {
+    uint64_t physical_address, uint64_t flags,
+    size_t allowed_region_slot) {
     if (!address_space_handle_valid(space) ||
         !nova_vmm_validate_user_mapping(virtual_address, flags) ||
         physical_address == 0u ||
@@ -632,6 +688,15 @@ int nova_vmm_address_space_map(
 
     const uint64_t saved_flags = irq_save();
     if (!address_space_handle_valid(space)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const size_t reserved_region_slot =
+        user_region_find_for_address(space, virtual_address);
+    if ((reserved_region_slot < NOVA_VMM_USER_REGION_CAPACITY &&
+         reserved_region_slot != allowed_region_slot) ||
+        (allowed_region_slot < NOVA_VMM_USER_REGION_CAPACITY &&
+         reserved_region_slot != allowed_region_slot)) {
         irq_restore(saved_flags);
         return 0;
     }
@@ -700,6 +765,13 @@ int nova_vmm_address_space_map(
     return 1;
 }
 
+int nova_vmm_address_space_map(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t physical_address, uint64_t flags) {
+    return address_space_map_internal(space, virtual_address, physical_address,
+                                      flags, NOVA_VMM_USER_REGION_CAPACITY);
+}
+
 int nova_vmm_address_space_protect(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t flags) {
@@ -712,6 +784,12 @@ int nova_vmm_address_space_protect(
 
     const uint64_t saved_flags = irq_save();
     if (!address_space_handle_valid(space)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    if (user_region_find_for_address(space, virtual_address) <
+        NOVA_VMM_USER_REGION_CAPACITY) {
         irq_restore(saved_flags);
         return 0;
     }
@@ -763,9 +841,10 @@ int nova_vmm_address_space_protect(
     return 1;
 }
 
-int nova_vmm_address_space_unmap(
+static int address_space_unmap_internal(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
-    uint64_t *physical_address) {
+    uint64_t *physical_address,
+    size_t allowed_region_slot) {
     if (!address_space_handle_valid(space) || physical_address == NULL ||
         !nova_vmm_validate_virtual_page(virtual_address) ||
         !nova_vmm_is_user_aperture_address(virtual_address))
@@ -773,6 +852,15 @@ int nova_vmm_address_space_unmap(
 
     const uint64_t saved_flags = irq_save();
     if (!address_space_handle_valid(space)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const size_t reserved_region_slot =
+        user_region_find_for_address(space, virtual_address);
+    if ((reserved_region_slot < NOVA_VMM_USER_REGION_CAPACITY &&
+         reserved_region_slot != allowed_region_slot) ||
+        (allowed_region_slot < NOVA_VMM_USER_REGION_CAPACITY &&
+         reserved_region_slot != allowed_region_slot)) {
         irq_restore(saved_flags);
         return 0;
     }
@@ -826,6 +914,156 @@ int nova_vmm_address_space_unmap(
     }
     --record->user_mapping_count;
     ++unmap_operations;
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_address_space_unmap(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t *physical_address) {
+    return address_space_unmap_internal(space, virtual_address,
+                                        physical_address,
+                                        NOVA_VMM_USER_REGION_CAPACITY);
+}
+
+int nova_vmm_address_space_alloc_region(
+    const struct nova_vmm_address_space *space, uint64_t base,
+    uint32_t page_count, uint64_t flags,
+    struct nova_vmm_user_region *region) {
+    if (!address_space_handle_valid(space) || region == NULL || region->ready ||
+        !nova_vmm_region_policy_range_valid(
+            base, page_count, NOVA_VMM_USER_BASE, NOVA_VMM_USER_LIMIT,
+            X86_PAGE_SIZE, NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS) ||
+        !nova_vmm_validate_user_mapping(base, flags) ||
+        !nova_vmm_validate_user_mapping(
+            base + ((uint64_t)page_count - 1u) * X86_PAGE_SIZE, flags) ||
+        ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
+        ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
+         pat_write_through_index == 0xffu))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (!address_space_handle_valid(space) ||
+        !nova_vmm_region_policy_capacity_valid(
+            address_space_records[space->slot].user_mapping_count,
+            page_count, NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    size_t region_slot = NOVA_VMM_USER_REGION_CAPACITY;
+    for (size_t i = 0; i < NOVA_VMM_USER_REGION_CAPACITY; ++i) {
+        const struct vmm_user_region_record *existing = &user_region_records[i];
+        if (!existing->ready) {
+            if (region_slot == NOVA_VMM_USER_REGION_CAPACITY) region_slot = i;
+            continue;
+        }
+        if (existing->address_space_slot == space->slot &&
+            existing->address_space_generation == space->generation &&
+            nova_vmm_region_policy_overlaps(
+                base, page_count, existing->base, existing->page_count,
+                X86_PAGE_SIZE)) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+    }
+    if (region_slot == NOVA_VMM_USER_REGION_CAPACITY ||
+        next_user_region_generation == 0u ||
+        next_user_region_generation == UINT64_MAX) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    /* Reject ranges that contain any earlier single-page mapping. */
+    for (uint32_t i = 0; i < page_count; ++i) {
+        const uint64_t address = base + (uint64_t)i * X86_PAGE_SIZE;
+        uint64_t existing_physical = 0u;
+        if (translate_from_root(space->root_physical, address,
+                                &existing_physical, NULL)) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+    }
+
+    const uint64_t generation = next_user_region_generation++;
+    user_region_records[region_slot] = (struct vmm_user_region_record){
+        .base = base,
+        .generation = generation,
+        .address_space_generation = space->generation,
+        .flags = flags,
+        .page_count = page_count,
+        .mapped_page_count = 0u,
+        .address_space_slot = space->slot,
+        .ready = 1u
+    };
+    *region = (struct nova_vmm_user_region){
+        .base = base,
+        .generation = generation,
+        .page_count = page_count,
+        .slot = (uint32_t)region_slot,
+        .ready = 1u
+    };
+
+    int allocation_ok = 1;
+    for (uint32_t i = 0; i < page_count; ++i) {
+        struct nova_vmm_user_frame frame = {0};
+        const uint64_t address = base + (uint64_t)i * X86_PAGE_SIZE;
+        if (!nova_vmm_user_frame_alloc(&frame)) {
+            allocation_ok = 0;
+            break;
+        }
+        if (!address_space_map_internal(space, address,
+                                        frame.physical_address, flags,
+                                        region_slot)) {
+            (void)nova_vmm_user_frame_release(&frame);
+            allocation_ok = 0;
+            break;
+        }
+        ++user_region_records[region_slot].mapped_page_count;
+        if (!nova_vmm_user_frame_release(&frame)) {
+            allocation_ok = 0;
+            break;
+        }
+    }
+
+    irq_restore(saved_flags);
+    if (allocation_ok) return 1;
+
+    /* Roll back every successfully committed page; keep a live handle if a
+       lower-level release fails so the caller can retry free_region safely. */
+    (void)nova_vmm_address_space_free_region(space, region);
+    return 0;
+}
+
+int nova_vmm_address_space_free_region(
+    const struct nova_vmm_address_space *space,
+    struct nova_vmm_user_region *region) {
+    if (!user_region_handle_valid(space, region))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (!user_region_handle_valid(space, region)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    struct vmm_user_region_record *record =
+        &user_region_records[region->slot];
+
+    while (record->mapped_page_count > 0u) {
+        const uint32_t page_index = record->mapped_page_count - 1u;
+        const uint64_t address =
+            record->base + (uint64_t)page_index * X86_PAGE_SIZE;
+        uint64_t removed_physical = 0u;
+        if (!address_space_unmap_internal(space, address, &removed_physical,
+                                          region->slot)) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+        --record->mapped_page_count;
+    }
+
+    *record = (struct vmm_user_region_record){0};
+    *region = (struct nova_vmm_user_region){0};
     irq_restore(saved_flags);
     return 1;
 }
