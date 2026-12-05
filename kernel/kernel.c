@@ -1057,12 +1057,14 @@ static int verify_vmm_address_space_user_region(
     }
 
     /* Region release must remove every leaf and reclaim every managed frame. */
+    uint64_t removed_translation = 0u;
     if (!nova_vmm_address_space_free_region(space, &region) ||
         region.ready ||
-        nova_vmm_address_space_translate(space, base, NULL, NULL) ||
+        nova_vmm_address_space_translate(
+            space, base, &removed_translation, NULL) ||
         nova_vmm_address_space_translate(
             space, base + (uint64_t)(page_count - 1u) * NOVA_PAGE_SIZE,
-            NULL, NULL)) {
+            &removed_translation, NULL)) {
         failure_stage = 13u;
         goto cleanup;
     }
