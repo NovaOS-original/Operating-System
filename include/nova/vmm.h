@@ -75,7 +75,11 @@ int nova_vmm_user_frame_release(struct nova_vmm_user_frame *frame);
 /* Read the live mapping-reference count and deferred-release state. */
 int nova_vmm_user_frame_query(const struct nova_vmm_user_frame *frame,
                              uint32_t *references, uint8_t *release_pending);
-/* Map a physical frame into a clone. Managed user frames are automatically retained. */
+/* Map a managed frame through its generation-checked handle. */
+int nova_vmm_address_space_map_frame(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    const struct nova_vmm_user_frame *frame, uint64_t flags);
+/* Map a caller-owned physical frame; registered managed frames are retained too. */
 int nova_vmm_address_space_map(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t physical_address, uint64_t flags);
