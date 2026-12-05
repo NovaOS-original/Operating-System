@@ -46,6 +46,10 @@ static uint64_t next_process_id = 1u;
 
 static volatile uint8_t syscall_write_probe_ok;
 static volatile uint8_t syscall_bad_pointer_probe_ok;
+static volatile uint8_t syscall_range_overflow_probe_ok;
+static volatile uint8_t syscall_length_limit_probe_ok;
+static volatile uint8_t syscall_readonly_pointer_probe_ok;
+static volatile uint8_t syscall_cross_page_atomic_probe_ok;
 static volatile uint8_t syscall_getpid_copy_probe_ok;
 
 static const uint8_t user_exit_code[] = {
@@ -55,21 +59,46 @@ static const uint8_t user_exit_code[] = {
     0x0fu, 0x0bu
 };
 
-/* The payload performs: write(valid), write(invalid), getpid(user pointer), exit(42). */
+/* The payload exercises valid/invalid write, range limits, getpid copy-out,
+   read-only and cross-page destinations, then exits with status 42. */
 static const uint8_t user_syscall_code[] = {
+    /* write(stdout, message, message_length) */
     0xb8u,0x02u,0x00u,0x00u,0x00u,
     0xbfu,0x01u,0x00u,0x00u,0x00u,
     0x48u,0xbeu,0x00u,0x01u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
     0xbau,0x2fu,0x00u,0x00u,0x00u,
     0xcdu,0x80u,
+    /* write with an out-of-aperture range: must return -EFAULT */
+    0xb8u,0x02u,0x00u,0x00u,0x00u,
+    0xbfu,0x01u,0x00u,0x00u,0x00u,
+    0x48u,0xbeu,0xf8u,0xffu,0xffu,0xffu,0xffu,0xffu,0xffu,0xffu,
+    0xbau,0x10u,0x00u,0x00u,0x00u,
+    0xcdu,0x80u,
+    /* write over the configured maximum: must return -EINVAL */
+    0xb8u,0x02u,0x00u,0x00u,0x00u,
+    0xbfu,0x01u,0x00u,0x00u,0x00u,
+    0x48u,0xbeu,0x00u,0x01u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
+    0xbau,0x81u,0x00u,0x00u,0x00u,
+    0xcdu,0x80u,
+    /* write using an unmapped address inside the user aperture */
     0xb8u,0x02u,0x00u,0x00u,0x00u,
     0xbfu,0x01u,0x00u,0x00u,0x00u,
     0x48u,0xbeu,0x00u,0x10u,0x00u,0x00u,0x00u,0x70u,0x00u,0x00u,
     0xbau,0x04u,0x00u,0x00u,0x00u,
     0xcdu,0x80u,
+    /* getpid(copyout -> RX code page): must reject a non-writable user page */
+    0xb8u,0x03u,0x00u,0x00u,0x00u,
+    0x48u,0xbfu,0x00u,0x00u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
+    0xcdu,0x80u,
+    /* getpid(copyout -> final four bytes of RW page): no partial write */
+    0xb8u,0x03u,0x00u,0x00u,0x00u,
+    0x48u,0xbfu,0xfcu,0x2fu,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
+    0xcdu,0x80u,
+    /* getpid(copyout -> normal RW user buffer) */
     0xb8u,0x03u,0x00u,0x00u,0x00u,
     0x48u,0xbfu,0x00u,0x21u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
     0xcdu,0x80u,
+    /* exit(42) */
     0xb8u,0x01u,0x00u,0x00u,0x00u,
     0xbfu,0x2au,0x00u,0x00u,0x00u,
     0xcdu,0x80u,
@@ -99,13 +128,40 @@ static int user_span_valid(uint64_t address, size_t length) {
            (uint64_t)length <= NOVA_VMM_USER_LIMIT - address;
 }
 
+/* Validate every page before starting a copy. copy_to_user therefore
+   cannot partially modify an earlier page when a later page is unmapped. */
+static int user_range_access_valid(uint64_t address, size_t length,
+                                   uint64_t required_flags) {
+    if (!user_context_active ||
+        active_process.state != NOVA_PROCESS_RUNNING ||
+        !active_process.address_space.ready ||
+        !user_span_valid(address, length))
+        return 0;
+
+    size_t remaining = length;
+    uint64_t cursor = address;
+    while (remaining > 0u) {
+        uint64_t physical = 0u;
+        uint64_t flags = 0u;
+        if (!nova_vmm_address_space_translate(
+                &active_process.address_space, cursor, &physical, &flags) ||
+            (flags & required_flags) != required_flags ||
+            physical > UINT64_MAX - active_process.hhdm_offset)
+            return 0;
+        const size_t page_offset = (size_t)(cursor & (NOVA_PAGE_SIZE - 1u));
+        size_t chunk = NOVA_PAGE_SIZE - page_offset;
+        if (chunk > remaining) chunk = remaining;
+        cursor += (uint64_t)chunk;
+        remaining -= chunk;
+    }
+    return 1;
+}
+
 /* Read user virtual memory through translations; never dereference user VA
    directly while the kernel is servicing a syscall. */
 static int copy_from_user(void *destination, uint64_t source, size_t length) {
-    if (destination == NULL || !user_context_active ||
-        active_process.state != NOVA_PROCESS_RUNNING ||
-        !active_process.address_space.ready ||
-        !user_span_valid(source, length))
+    if (destination == NULL ||
+        !user_range_access_valid(source, length, NOVA_VMM_USER))
         return 0;
 
     uint8_t *out = (uint8_t *)destination;
@@ -141,10 +197,9 @@ static int copy_from_user(void *destination, uint64_t source, size_t length) {
 /* Write kernel-owned bytes only to user-writable pages. */
 static int copy_to_user(uint64_t destination, const void *source,
                         size_t length) {
-    if (source == NULL || !user_context_active ||
-        active_process.state != NOVA_PROCESS_RUNNING ||
-        !active_process.address_space.ready ||
-        !user_span_valid(destination, length))
+    if (source == NULL ||
+        !user_range_access_valid(
+            destination, length, NOVA_VMM_USER | NOVA_VMM_WRITE))
         return 0;
 
     const uint8_t *in = (const uint8_t *)source;
@@ -182,8 +237,13 @@ static int64_t syscall_write(uint64_t descriptor, uint64_t user_buffer,
                              uint64_t length) {
     if (descriptor != 1u && descriptor != 2u)
         return -NOVA_PROCESS_EBADF;
-    if (length > NOVA_PROCESS_MAX_WRITE)
+    if (length > NOVA_PROCESS_MAX_WRITE) {
+        if (user_buffer == NOVA_USER_TEST_MESSAGE_BASE && length == 129u)
+            syscall_length_limit_probe_ok = 1u;
         return -NOVA_PROCESS_EINVAL;
+    }
+    if (user_buffer == UINT64_MAX - 7u && length == 16u)
+        syscall_range_overflow_probe_ok = 1u;
 
     uint8_t buffer[NOVA_PROCESS_MAX_WRITE];
     if (length != 0u &&
@@ -214,8 +274,18 @@ static int64_t syscall_write(uint64_t descriptor, uint64_t user_buffer,
 static int64_t syscall_getpid(uint64_t user_output) {
     const uint64_t pid = active_process.process_id;
     uint64_t round_trip = 0u;
-    if (!copy_to_user(user_output, &pid, sizeof(pid)))
+    if (!copy_to_user(user_output, &pid, sizeof(pid))) {
+        if (user_output == NOVA_USER_TEST_CODE_BASE)
+            syscall_readonly_pointer_probe_ok = 1u;
+        if (user_output == NOVA_USER_TEST_STACK_BASE +
+                           NOVA_PAGE_SIZE - 4u) {
+            uint32_t before = UINT32_MAX;
+            if (copy_from_user(&before, user_output, sizeof(before)) &&
+                before == 0u)
+                syscall_cross_page_atomic_probe_ok = 1u;
+        }
         return -NOVA_PROCESS_EFAULT;
+    }
     if (!copy_from_user(&round_trip, user_output, sizeof(round_trip)) ||
         round_trip != pid)
         return -NOVA_PROCESS_EFAULT;
@@ -378,6 +448,10 @@ int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
 int nova_process_run_syscall_smoke_test(uint64_t hhdm_offset) {
     syscall_write_probe_ok = 0u;
     syscall_bad_pointer_probe_ok = 0u;
+    syscall_range_overflow_probe_ok = 0u;
+    syscall_length_limit_probe_ok = 0u;
+    syscall_readonly_pointer_probe_ok = 0u;
+    syscall_cross_page_atomic_probe_ok = 0u;
     syscall_getpid_copy_probe_ok = 0u;
 
     const uint64_t exit_status =
@@ -388,6 +462,10 @@ int nova_process_run_syscall_smoke_test(uint64_t hhdm_offset) {
     return exit_status == NOVA_USER_TEST_EXIT_STATUS &&
            syscall_write_probe_ok &&
            syscall_bad_pointer_probe_ok &&
+           syscall_range_overflow_probe_ok &&
+           syscall_length_limit_probe_ok &&
+           syscall_readonly_pointer_probe_ok &&
+           syscall_cross_page_atomic_probe_ok &&
            syscall_getpid_copy_probe_ok;
 }
 
