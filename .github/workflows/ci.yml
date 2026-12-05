@@ -39,7 +39,8 @@ jobs:
              grep -q "Virtual-memory mapper: per-page protection updates verified; W+X rejected" build/qemu-serial.log && \
              grep -q "Virtual-memory mapper: reserved guard pages reject mapping until explicitly released" build/qemu-serial.log && \
              grep -q "Virtual-memory manager: guard registry capacity, duplicate, release/reuse and exhaustion verified" build/qemu-serial.log && \
-             grep -q "Virtual-memory manager: reserved user PML4 aperture rejects kernel/user-root mappings until address-space APIs exist" build/qemu-serial.log && \
+             grep -q "Virtual-memory manager: reserved user PML4 aperture rejects mappings through the kernel-only VMM API" build/qemu-serial.log && \
+             grep -q "Virtual-memory manager: isolated per-space user map/protect/unmap and caller-owned frame contract verified" build/qemu-serial.log && \
              grep -q "Virtual-memory manager: cloned kernel root, shared supervisor mappings, CR3 switch/restore and root reclamation verified" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \

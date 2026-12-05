@@ -116,3 +116,12 @@ A clone can be inspected with a root-specific read-only translator, activated by
 The QEMU boot probe translates a live kernel stack address through the clone, switches CR3 to the clone, writes to the same kernel stack, checks translation again, restores the original CR3, destroys the clone and verifies the PMM free-page count returns to its baseline. CI requires the lifecycle marker.
 
 This is not yet process isolation: no API maps user pages into the clone's reserved slot, there is no per-space user frame ownership or user page-table branch reclamation, and no ring-3 code runs. The current root can still be switched only on the single boot CPU; SMP TLB shootdowns and per-address-space synchronization remain unimplemented. Kernel mappings are shared snapshots of the existing root entries, so kernel mapping propagation to already-created clones is not yet generalized.
+
+
+## M3 — Bounded per-address-space user mapping primitives
+
+Cloned address spaces now support up to 256 single-page user mappings each inside the reserved user PML4 aperture. The kernel-only mapping API continues to reject this aperture. Per-space map, protect and unmap operations require an active registered handle, aligned non-zero physical frames, user permissions and the existing W^X/PAT policy. Protection updates promote shared ancestor permissions without demoting sibling mappings.
+
+The mapped data frames remain caller-owned. Mapping does not transfer PMM ownership or add reference counts; the caller must keep every frame allocated until unmap succeeds. Empty VMM-owned user page-table branches are reclaimed when the final mapping is removed. The QEMU boot probe maps a frame into a clone, verifies the kernel root cannot translate the user address, activates the clone, writes through the mapping, changes it to read-only/NX, unmaps it, restores the kernel root and releases the caller-owned frame.
+
+This is still a single-CPU memory-management foundation, not process isolation. Ring-3 execution, fault-safe user copies, per-process frame ownership/refcounts, multi-page process regions, kernel-map propagation and SMP TLB shootdowns remain unimplemented.
