@@ -76,7 +76,8 @@
 - [ ] Writable filesystem, mount permissions and crash-safe writes
 
 ## M5 — Userspace and execution
-- [ ] Ring 3 transition and syscall ABI
+- [x] Minimal single-task ring-3 transition with separate RX user code/RW-NX user stack and a scalar exit-only DPL3 int 0x80 syscall; QEMU BIOS/UEFI validates exit status 42 and kernel return
+- [ ] General syscall ABI, validated user-copy routines, user-mode fault isolation, process lifecycle and scheduling
 - [ ] Scheduler, process isolation and capabilities
 - [ ] ELF64 loader, dynamic linking and init process
 - [ ] Persistent shell and terminal applications
