@@ -948,6 +948,166 @@ cleanup:
     return 1;
 }
 
+
+static int verify_vmm_address_space_user_region(
+    const struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
+    const uint64_t base = NOVA_VMM_USER_BASE + 0x00100000ull;
+    const uint32_t page_count = 4u;
+    struct nova_vmm_user_region region = {0};
+    struct nova_vmm_user_region stale_region = {0};
+    struct nova_vmm_user_region overlapping_region = {0};
+    struct nova_vmm_user_region reused_region = {0};
+    struct nova_vmm_user_frame rejected_frame = {0};
+    uint64_t physical[4] = {0};
+    uint64_t failure_stage = 0u;
+    int active = 0;
+    int passed = 0;
+
+    if (space == NULL || hhdm_offset == 0u)
+        return 0;
+
+    if (!nova_vmm_address_space_alloc_region(
+            space, base, page_count, NOVA_VMM_USER | NOVA_VMM_WRITE,
+            &region)) {
+        failure_stage = 1u;
+        goto cleanup;
+    }
+    stale_region = region;
+
+    /* A region owns its entire virtual interval, not only the first page. */
+    if (nova_vmm_address_space_alloc_region(
+            space, base + NOVA_PAGE_SIZE, 1u,
+            NOVA_VMM_USER | NOVA_VMM_WRITE, &overlapping_region) ||
+        nova_vmm_address_space_alloc_region(
+            space, NOVA_VMM_USER_LIMIT - NOVA_PAGE_SIZE, 2u,
+            NOVA_VMM_USER | NOVA_VMM_WRITE, &overlapping_region) ||
+        nova_vmm_address_space_alloc_region(
+            space, base, 0u, NOVA_VMM_USER | NOVA_VMM_WRITE,
+            &overlapping_region)) {
+        failure_stage = 2u;
+        goto cleanup;
+    }
+
+    for (uint32_t i = 0; i < page_count; ++i) {
+        const uint64_t address = base + (uint64_t)i * NOVA_PAGE_SIZE;
+        uint64_t effective_flags = 0u;
+        if (!nova_vmm_address_space_translate(
+                space, address, &physical[i], &effective_flags) ||
+            physical[i] == 0u ||
+            (effective_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
+                (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+            (effective_flags & NOVA_VMM_EXECUTE) != 0u) {
+            failure_stage = 3u;
+            goto cleanup;
+        }
+        for (uint32_t prior = 0; prior < i; ++prior) {
+            if (physical[prior] == physical[i]) {
+                failure_stage = 4u;
+                goto cleanup;
+            }
+        }
+        if (physical[i] > UINT64_MAX - hhdm_offset ||
+            *(volatile uint64_t *)(uintptr_t)(hhdm_offset + physical[i]) != 0u) {
+            failure_stage = 5u;
+            goto cleanup;
+        }
+    }
+
+    /* Generic single-page APIs cannot silently mutate region ownership. */
+    if (nova_vmm_address_space_unmap(space, base, &physical[0]) ||
+        nova_vmm_address_space_protect(space, base, NOVA_VMM_USER)) {
+        failure_stage = 6u;
+        goto cleanup;
+    }
+    if (!nova_vmm_user_frame_alloc(&rejected_frame)) {
+        failure_stage = 7u;
+        goto cleanup;
+    }
+    if (nova_vmm_address_space_map(
+            space, base, rejected_frame.physical_address,
+            NOVA_VMM_USER | NOVA_VMM_WRITE)) {
+        failure_stage = 8u;
+        goto cleanup;
+    }
+    if (!nova_vmm_user_frame_release(&rejected_frame)) {
+        failure_stage = 9u;
+        goto cleanup;
+    }
+
+    if (!nova_vmm_address_space_activate(space)) {
+        failure_stage = 10u;
+        goto cleanup;
+    }
+    active = 1;
+    for (uint32_t i = 0; i < page_count; ++i) {
+        volatile uint64_t *user_page = (volatile uint64_t *)(uintptr_t)
+            (base + (uint64_t)i * NOVA_PAGE_SIZE);
+        const uint64_t pattern = 0x4e4f564152454700ull | (uint64_t)i;
+        if (user_page[0] != 0u) {
+            failure_stage = 11u;
+            goto cleanup;
+        }
+        user_page[0] = pattern;
+        if (user_page[0] != pattern ||
+            *(volatile uint64_t *)(uintptr_t)(hhdm_offset + physical[i]) !=
+                pattern) {
+            failure_stage = 12u;
+            goto cleanup;
+        }
+    }
+
+    /* Region release must remove every leaf and reclaim every managed frame. */
+    if (!nova_vmm_address_space_free_region(space, &region) ||
+        region.ready ||
+        nova_vmm_address_space_translate(space, base, NULL, NULL) ||
+        nova_vmm_address_space_translate(
+            space, base + (uint64_t)(page_count - 1u) * NOVA_PAGE_SIZE,
+            NULL, NULL)) {
+        failure_stage = 13u;
+        goto cleanup;
+    }
+    if (nova_vmm_address_space_free_region(space, &stale_region)) {
+        failure_stage = 14u;
+        goto cleanup;
+    }
+
+    /* A reused registry slot gets a different generation; stale copies stay invalid. */
+    if (!nova_vmm_address_space_alloc_region(
+            space, base, 2u, NOVA_VMM_USER | NOVA_VMM_WRITE,
+            &reused_region) ||
+        reused_region.slot != stale_region.slot ||
+        reused_region.generation == stale_region.generation ||
+        nova_vmm_address_space_free_region(space, &stale_region)) {
+        failure_stage = 15u;
+        goto cleanup;
+    }
+    if (!nova_vmm_address_space_free_region(space, &reused_region)) {
+        failure_stage = 16u;
+        goto cleanup;
+    }
+
+    passed = 1;
+
+cleanup:
+    if (active && !nova_vmm_address_space_activate_kernel())
+        stop_machine();
+    if (region.ready &&
+        !nova_vmm_address_space_free_region(space, &region))
+        stop_machine();
+    if (reused_region.ready &&
+        !nova_vmm_address_space_free_region(space, &reused_region))
+        stop_machine();
+    if (rejected_frame.ready &&
+        !nova_vmm_user_frame_release(&rejected_frame))
+        stop_machine();
+    if (failure_stage != 0u) {
+        console_write("User region probe failed at stage ");
+        print_unsigned(failure_stage);
+        console_write(".\n");
+    }
+    return passed;
+}
+
 static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
     struct nova_vmm_stats original_vmm;
     struct nova_pmm_stats original_pmm;
@@ -979,9 +1139,16 @@ static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
         "User frames: generation-checked allocation, cross-address-space references and deferred release verified.\n" :
         "User frames: managed allocation/reference verification failed.\n");
 
+    const int user_region_probe_ok =
+        user_mapping_probe_ok &&
+        verify_vmm_address_space_user_region(&space, hhdm_offset);
+    console_write(user_region_probe_ok ?
+        "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, isolation and atomic reclaim verified.\n" :
+        "Virtual-memory manager: multi-page user region verification failed.\n");
+
     uint64_t clone_physical = 0, clone_flags = 0;
     uint64_t ignored = 0;
-    int checks_ok = user_mapping_probe_ok &&
+    int checks_ok = user_mapping_probe_ok && user_region_probe_ok &&
         space.root_physical != original_vmm.root_physical &&
         nova_vmm_address_space_translate(&space, probe_virtual,
                                          &clone_physical, &clone_flags) &&
