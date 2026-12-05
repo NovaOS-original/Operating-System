@@ -1229,7 +1229,7 @@ static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
         user_mapping_probe_ok &&
         verify_vmm_address_space_user_region(&space, hhdm_offset);
     console_write(user_region_probe_ok ?
-        "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, isolation and atomic reclaim verified.\n" :
+        "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, cross-address-space isolation and region-wide reclaim verified.\n" :
         "Virtual-memory manager: multi-page user region verification failed.\n");
 
     uint64_t clone_physical = 0, clone_flags = 0;
