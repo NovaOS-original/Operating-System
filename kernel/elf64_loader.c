@@ -54,27 +54,6 @@ struct elf64_validated_segment {
     uint32_t page_count;
 };
 
-static void zero_physical_pages(
-    const struct nova_vmm_address_space *space, uint64_t hhdm_offset,
-    uint64_t base, uint32_t page_count) {
-    for (uint32_t page = 0; page < page_count; ++page) {
-        uint64_t physical = 0u;
-        uint64_t flags = 0u;
-        const uint64_t virtual_address =
-            base + (uint64_t)page * ELF64_PAGE_SIZE;
-        if (!nova_vmm_address_space_translate(
-                space, virtual_address, &physical, &flags) ||
-            (flags & NOVA_VMM_USER) == 0u ||
-            physical > UINT64_MAX - hhdm_offset)
-            return;
-
-        volatile uint8_t *destination =
-            (volatile uint8_t *)(uintptr_t)(hhdm_offset + physical);
-        for (size_t i = 0; i < ELF64_PAGE_SIZE; ++i)
-            destination[i] = 0u;
-    }
-}
-
 static int zero_region_checked(
     const struct nova_vmm_address_space *space, uint64_t hhdm_offset,
     uint64_t base, uint32_t page_count) {
@@ -174,6 +153,7 @@ int nova_elf64_load_user_image(
         header->phentsize != sizeof(struct elf64_program_header) ||
         header->phnum == 0u ||
         header->phnum > ELF64_MAX_PROGRAM_HEADERS ||
+        header->phoff < sizeof(struct elf64_header) || header->flags != 0u ||
         !nova_elf64_policy_file_span_valid(
             header->phoff,
             (uint64_t)header->phnum * sizeof(struct elf64_program_header),
