@@ -4,6 +4,9 @@
 #include "nova/interrupts.h"
 #include "nova/vmm.h"
 #include "nova/serial.h"
+#include "nova/elf64_loader.h"
+#include "nova/elf64_policy.h"
+#include "user_probe_elf.h"
 
 #define NOVA_PAGE_SIZE 4096u
 #define NOVA_USER_TEST_CODE_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02000000))
@@ -51,6 +54,8 @@ static volatile uint8_t syscall_length_limit_probe_ok;
 static volatile uint8_t syscall_readonly_pointer_probe_ok;
 static volatile uint8_t syscall_cross_page_atomic_probe_ok;
 static volatile uint8_t syscall_getpid_copy_probe_ok;
+static volatile uint8_t syscall_elf_bss_zero_probe_ok;
+static volatile uint8_t syscall_elf_rejection_probe_ok;
 
 static const uint8_t user_exit_code[] = {
     0xb8u, 0x01u, 0x00u, 0x00u, 0x00u,
@@ -61,49 +66,7 @@ static const uint8_t user_exit_code[] = {
 
 /* The payload exercises valid/invalid write, range limits, getpid copy-out,
    read-only and cross-page destinations, then exits with status 42. */
-static const uint8_t user_syscall_code[] = {
-    /* write(stdout, message, message_length) */
-    0xb8u,0x02u,0x00u,0x00u,0x00u,
-    0xbfu,0x01u,0x00u,0x00u,0x00u,
-    0x48u,0xbeu,0x00u,0x01u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
-    0xbau,0x2fu,0x00u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* write with an out-of-aperture range: must return -EFAULT */
-    0xb8u,0x02u,0x00u,0x00u,0x00u,
-    0xbfu,0x01u,0x00u,0x00u,0x00u,
-    0x48u,0xbeu,0xf8u,0xffu,0xffu,0xffu,0xffu,0xffu,0xffu,0xffu,
-    0xbau,0x10u,0x00u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* write over the configured maximum: must return -EINVAL */
-    0xb8u,0x02u,0x00u,0x00u,0x00u,
-    0xbfu,0x01u,0x00u,0x00u,0x00u,
-    0x48u,0xbeu,0x00u,0x01u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
-    0xbau,0x81u,0x00u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* write using an unmapped address inside the user aperture */
-    0xb8u,0x02u,0x00u,0x00u,0x00u,
-    0xbfu,0x01u,0x00u,0x00u,0x00u,
-    0x48u,0xbeu,0x00u,0x10u,0x00u,0x00u,0x00u,0x70u,0x00u,0x00u,
-    0xbau,0x04u,0x00u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* getpid(copyout -> RX code page): must reject a non-writable user page */
-    0xb8u,0x03u,0x00u,0x00u,0x00u,
-    0x48u,0xbfu,0x00u,0x00u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* getpid(copyout -> final four bytes of RW page): no partial write */
-    0xb8u,0x03u,0x00u,0x00u,0x00u,
-    0x48u,0xbfu,0xfcu,0x2fu,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* getpid(copyout -> normal RW user buffer) */
-    0xb8u,0x03u,0x00u,0x00u,0x00u,
-    0x48u,0xbfu,0x00u,0x21u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
-    0xcdu,0x80u,
-    /* exit(42) */
-    0xb8u,0x01u,0x00u,0x00u,0x00u,
-    0xbfu,0x2au,0x00u,0x00u,0x00u,
-    0xcdu,0x80u,
-    0x0fu,0x0bu
-};
+
 
 static const uint8_t user_syscall_message[] =
     "NOVA ring-3 syscall: bounded copy-in/out works\n";
@@ -379,6 +342,236 @@ cleanup:
     return result;
 }
 
+
+static void elf_copy_bytes(uint8_t *destination,
+                           const uint8_t *source, size_t length) {
+    for (size_t i = 0; i < length; ++i)
+        destination[i] = source[i];
+}
+
+static void elf_store_u16(uint8_t *image, size_t offset, uint16_t value) {
+    image[offset] = (uint8_t)value;
+    image[offset + 1u] = (uint8_t)(value >> 8);
+}
+
+static void elf_store_u32(uint8_t *image, size_t offset, uint32_t value) {
+    for (size_t i = 0; i < 4u; ++i)
+        image[offset + i] = (uint8_t)(value >> (i * 8u));
+}
+
+static void elf_store_u64(uint8_t *image, size_t offset, uint64_t value) {
+    for (size_t i = 0; i < 8u; ++i)
+        image[offset + i] = (uint8_t)(value >> (i * 8u));
+}
+
+static int elf_rejects_image_without_mapping(
+    struct nova_vmm_address_space *space,
+    const uint8_t *candidate, size_t image_size, uint64_t hhdm_offset) {
+    struct nova_elf64_loaded_image rejected = {0};
+    if (nova_elf64_load_user_image(
+            space, candidate, image_size, hhdm_offset, &rejected))
+        return 0;
+    if (rejected.entry_point != 0u || rejected.segment_count != 0u)
+        return 0;
+
+    uint64_t physical = 0u;
+    return !nova_vmm_address_space_translate(
+               space, NOVA_USER_TEST_CODE_BASE, &physical, NULL) &&
+           !nova_vmm_address_space_translate(
+               space, NOVA_USER_TEST_CODE_BASE + NOVA_PAGE_SIZE,
+               &physical, NULL);
+}
+
+static int elf64_rejection_smoke_test(
+    struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
+    uint8_t candidate[NOVA_USER_PROBE_ELF_IMAGE_SIZE];
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    candidate[0] ^= 0xffu;
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u16(candidate, 16u, 3u); /* ET_DYN is not accepted. */
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u16(candidate, 18u, 3u); /* Not x86-64. */
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u64(candidate, 24u,
+                  NOVA_USER_TEST_CODE_BASE + NOVA_PAGE_SIZE); /* NX entry. */
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u32(candidate, 68u,
+                  NOVA_ELF64_PF_R | NOVA_ELF64_PF_W | NOVA_ELF64_PF_X);
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u64(candidate, 136u,
+                  NOVA_USER_TEST_CODE_BASE + 0x800u); /* Same page as text. */
+    elf_store_u64(candidate, 144u,
+                  NOVA_USER_TEST_CODE_BASE + 0x800u);
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u32(candidate, 64u, 2u); /* PT_DYNAMIC is rejected. */
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    elf_store_u64(candidate, 32u, UINT64_MAX); /* PHDR offset overflow. */
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate), hhdm_offset))
+        return 0;
+
+    elf_copy_bytes(candidate, nova_user_probe_elf_image,
+                   sizeof(candidate));
+    if (!elf_rejects_image_without_mapping(
+            space, candidate, sizeof(candidate) - 1u, hhdm_offset))
+        return 0;
+
+    return 1;
+}
+
+static uint64_t run_user_elf_image(uint64_t hhdm_offset) {
+    struct nova_vmm_address_space space = {0};
+    struct nova_elf64_loaded_image loaded = {0};
+    struct nova_vmm_user_region stack_region = {0};
+    uint64_t result = UINT64_MAX;
+    int address_space_active = 0;
+
+    if (hhdm_offset == 0u || user_context_active)
+        return UINT64_MAX;
+    if (!nova_vmm_address_space_create(&space))
+        goto cleanup;
+
+    if (!elf64_rejection_smoke_test(&space, hhdm_offset))
+        goto cleanup;
+    syscall_elf_rejection_probe_ok = 1u;
+
+    if (!nova_elf64_load_user_image(
+            &space, nova_user_probe_elf_image,
+            NOVA_USER_PROBE_ELF_IMAGE_SIZE, hhdm_offset, &loaded) ||
+        loaded.segment_count != 2u ||
+        loaded.entry_point != NOVA_USER_TEST_CODE_BASE)
+        goto cleanup;
+
+    if (!nova_vmm_address_space_alloc_region(
+            &space, NOVA_USER_TEST_STACK_BASE, 1u,
+            NOVA_VMM_USER | NOVA_VMM_WRITE, &stack_region))
+        goto cleanup;
+
+    uint64_t entry_physical = 0u, entry_flags = 0u;
+    uint64_t data_physical = 0u, data_flags = 0u;
+    if (!nova_vmm_address_space_translate(
+            &space, loaded.entry_point, &entry_physical, &entry_flags) ||
+        (entry_flags & (NOVA_VMM_USER | NOVA_VMM_EXECUTE)) !=
+            (NOVA_VMM_USER | NOVA_VMM_EXECUTE) ||
+        (entry_flags & NOVA_VMM_WRITE) != 0u ||
+        !nova_vmm_address_space_translate(
+            &space, NOVA_USER_TEST_CODE_BASE + NOVA_PAGE_SIZE,
+            &data_physical, &data_flags) ||
+        (data_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
+            (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+        (data_flags & NOVA_VMM_EXECUTE) != 0u ||
+        entry_physical > UINT64_MAX - hhdm_offset ||
+        data_physical > UINT64_MAX - hhdm_offset)
+        goto cleanup;
+
+    const volatile uint8_t *file_data =
+        (const volatile uint8_t *)(uintptr_t)(hhdm_offset + data_physical);
+    static const uint8_t expected_data[8] = {
+        0x4eu, 0x4fu, 0x56u, 0x41u, 0x44u, 0x41u, 0x54u, 0x41u
+    };
+    for (size_t i = 0; i < sizeof(expected_data); ++i) {
+        if (file_data[i] != expected_data[i])
+            goto cleanup;
+    }
+
+    uint64_t bss_physical = 0u;
+    uint64_t bss_flags = 0u;
+    if (!nova_vmm_address_space_translate(
+            &space, NOVA_USER_TEST_CODE_BASE + NOVA_PAGE_SIZE + 8u,
+            &bss_physical, &bss_flags) ||
+        (bss_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
+            (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+        bss_physical > UINT64_MAX - hhdm_offset)
+        goto cleanup;
+    const volatile uint64_t *bss_value =
+        (const volatile uint64_t *)(uintptr_t)(hhdm_offset + bss_physical);
+    if (*bss_value != 0u)
+        goto cleanup;
+    syscall_elf_bss_zero_probe_ok = 1u;
+
+    if (next_process_id == 0u || next_process_id == UINT64_MAX)
+        goto cleanup;
+    active_process.process_id = next_process_id++;
+    active_process.hhdm_offset = hhdm_offset;
+    active_process.address_space = space;
+    active_process.exit_status = UINT64_MAX;
+    active_process.state = NOVA_PROCESS_READY;
+
+    if (!nova_vmm_address_space_activate(&space))
+        goto cleanup;
+    address_space_active = 1;
+    user_context_active = 1u;
+    active_process.state = NOVA_PROCESS_RUNNING;
+
+    const uint64_t user_stack =
+        NOVA_USER_TEST_STACK_BASE + NOVA_PAGE_SIZE - 16u;
+    result = nova_user_context_enter(loaded.entry_point, user_stack);
+    user_context_active = 0u;
+
+    if (active_process.state == NOVA_PROCESS_RUNNING) {
+        active_process.state = NOVA_PROCESS_EXITED;
+        active_process.exit_status = result;
+    }
+    if (!nova_vmm_address_space_activate_kernel())
+        goto cleanup;
+    address_space_active = 0;
+
+cleanup:
+    user_context_active = 0u;
+    if (address_space_active &&
+        !nova_vmm_address_space_activate_kernel())
+        for (;;) __asm__ volatile ("cli; hlt");
+
+    if (loaded.segment_count != 0u &&
+        !nova_elf64_unload_user_image(&space, &loaded))
+        for (;;) __asm__ volatile ("cli; hlt");
+    if (stack_region.ready &&
+        !nova_vmm_address_space_free_region(&space, &stack_region))
+        for (;;) __asm__ volatile ("cli; hlt");
+    if (space.ready && !nova_vmm_address_space_destroy(&space))
+        for (;;) __asm__ volatile ("cli; hlt");
+
+    active_process = (struct nova_process_control_block){0};
+    return result;
+}
+
 void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
     if (frame == NULL || !user_context_active ||
         (frame->cs & 3u) != 3u ||
@@ -452,12 +645,10 @@ int nova_process_run_syscall_smoke_test(uint64_t hhdm_offset) {
     syscall_readonly_pointer_probe_ok = 0u;
     syscall_cross_page_atomic_probe_ok = 0u;
     syscall_getpid_copy_probe_ok = 0u;
+    syscall_elf_bss_zero_probe_ok = 0u;
+    syscall_elf_rejection_probe_ok = 0u;
 
-    const uint64_t exit_status =
-        run_user_payload(hhdm_offset, user_syscall_code,
-                         sizeof(user_syscall_code), user_syscall_message,
-                         sizeof(user_syscall_message) - 1u,
-                         NOVA_USER_TEST_MESSAGE_OFFSET);
+    const uint64_t exit_status = run_user_elf_image(hhdm_offset);
     return exit_status == NOVA_USER_TEST_EXIT_STATUS &&
            syscall_write_probe_ok &&
            syscall_bad_pointer_probe_ok &&
@@ -465,7 +656,9 @@ int nova_process_run_syscall_smoke_test(uint64_t hhdm_offset) {
            syscall_length_limit_probe_ok &&
            syscall_readonly_pointer_probe_ok &&
            syscall_cross_page_atomic_probe_ok &&
-           syscall_getpid_copy_probe_ok;
+           syscall_getpid_copy_probe_ok &&
+           syscall_elf_bss_zero_probe_ok &&
+           syscall_elf_rejection_probe_ok;
 }
 
 int nova_process_run_user_fault_smoke_test(uint64_t hhdm_offset) {
