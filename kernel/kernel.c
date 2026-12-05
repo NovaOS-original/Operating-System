@@ -2455,6 +2455,13 @@ void kernel_main(void) {
         "Process manager: CPL3 entry, isolated user code/stack, DPL3 int 0x80 exit and guarded RSP0 return verified.\\n" :
         "Process manager: ring-3 user-mode smoke test failed.\\n");
 
+    const int user_syscall_probe_ok =
+        user_mode_probe_ok &&
+        nova_process_run_syscall_smoke_test(hhdm->offset);
+    console_write(user_syscall_probe_ok ?
+        "Process manager: bounded write/getpid syscalls, safe user copy-in/out and invalid-pointer rejection verified.\\n" :
+        "Process manager: validated syscall ABI smoke test failed.\\n");
+
     const int user_fault_probe_ok =
         user_mode_probe_ok &&
         nova_process_run_user_fault_smoke_test(hhdm->offset);
