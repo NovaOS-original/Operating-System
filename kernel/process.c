@@ -49,7 +49,7 @@ static size_t build_user_read_payload(uint8_t *output, size_t capacity) {
         0x48u, 0xbeu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, /* mov rsi, prompt */
         0xbau, 0u, 0u, 0u, 0u,             /* mov edx, prompt length */
         0xcdu, 0x80u,
-        0xb9u, 0x00u, 0x00u, 0x10u, 0x00u, /* mov ecx, 1,048,576 polls */
+        0xb9u, 0x00u, 0x00u, 0x01u, 0x00u, /* mov ecx, 65,536 polls */
         0xb8u, 0x03u, 0x00u, 0x00u, 0x00u, /* read_loop: mov eax, READ */
         0xbfu, 0x00u, 0x00u, 0x00u, 0x00u, /* mov edi, stdin */
         0x48u, 0xbeu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, /* mov rsi, user buffer */
