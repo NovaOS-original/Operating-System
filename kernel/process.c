@@ -61,6 +61,9 @@ static int run_user_payload(uint64_t hhdm_offset,
     struct nova_vmm_user_region code_region = {0};
     struct nova_vmm_user_region stack_region = {0};
     uint64_t code_physical = 0u;
+    uint64_t stack_physical = 0u;
+    uint64_t code_flags = 0u;
+    uint64_t stack_flags = 0u;
     uint64_t code_status = 0u;
     int address_space_active = 0;
     int passed = 0;
@@ -80,8 +83,25 @@ static int run_user_payload(uint64_t hhdm_offset,
         goto cleanup;
 
     if (!nova_vmm_address_space_translate(
-            &space, NOVA_USER_TEST_CODE_BASE, &code_physical, NULL) ||
-        code_physical == 0u || code_physical > UINT64_MAX - hhdm_offset)
+            &space, NOVA_USER_TEST_CODE_BASE, &code_physical, &code_flags) ||
+        !nova_vmm_address_space_translate(
+            &space, NOVA_USER_TEST_STACK_BASE, &stack_physical,
+            &stack_flags) ||
+        code_physical == 0u || stack_physical == 0u ||
+        code_physical == stack_physical ||
+        code_physical > UINT64_MAX - hhdm_offset ||
+        stack_physical > UINT64_MAX - hhdm_offset ||
+        (code_flags & (NOVA_VMM_USER | NOVA_VMM_EXECUTE)) !=
+            (NOVA_VMM_USER | NOVA_VMM_EXECUTE) ||
+        (code_flags & NOVA_VMM_WRITE) != 0u ||
+        (stack_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
+            (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+        (stack_flags & NOVA_VMM_EXECUTE) != 0u)
+        goto cleanup;
+
+    /* Both managed regions must start zero-filled before payload installation. */
+    if (*(volatile uint64_t *)(uintptr_t)(hhdm_offset + code_physical) != 0u ||
+        *(volatile uint64_t *)(uintptr_t)(hhdm_offset + stack_physical) != 0u)
         goto cleanup;
 
     volatile uint8_t *destination =
