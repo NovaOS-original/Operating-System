@@ -933,8 +933,8 @@ static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
         "Virtual-memory manager: per-space user mapping verification failed.\n");
 
     console_write(user_mapping_probe_ok ?
-        "User frames: generation-checked allocation, cross-address-space references and deferred release verified.\\n" :
-        "User frames: managed allocation/reference verification failed.\\n");
+        "User frames: generation-checked allocation, cross-address-space references and deferred release verified.\n" :
+        "User frames: managed allocation/reference verification failed.\n");
 
     uint64_t clone_physical = 0, clone_flags = 0;
     uint64_t ignored = 0;
