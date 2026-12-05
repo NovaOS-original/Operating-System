@@ -39,7 +39,8 @@
 - [x] Add bounded per-space single-page user map/protect/unmap primitives in cloned roots; verify kernel-root isolation, permission updates, frame return and user page-table reclamation in QEMU
 - [x] Add generation-checked managed user-frame handles, cross-address-space mapping references, deferred release until the final unmap, stale-handle rejection and QEMU/host policy tests
 - [x] Add bounded multi-page user virtual-memory regions with overlap/range validation, zeroed managed frames, region ownership and whole-region release; QEMU verifies user-root isolation, write/read access, stale-handle rejection and managed-frame reclamation
-- [ ] Add safe kernel-map propagation to live roots and SMP-safe TLB shootdowns
+- [x] Propagate new and reclaimed kernel PML4 entries into all registered address-space clones; QEMU verifies a clone created before the kernel mapping sees map/protect/unmap changes
+- [ ] Add SMP-safe TLB shootdowns and per-CPU address-space synchronization
 - [x] Per-page 4 KiB mapping protection updates for write/user/execute/PAT flags; reject W+X and verify downgrade/restore in QEMU
 - [x] Bounded 256-slot unmapped guard-page reservations that reject VMM mappings until explicitly released; QEMU verifies a write causes #PF at the reserved CR2 address
 - [x] Reserve unmapped low/high boundary guard pages around the bounded 16 MiB kernel heap; QEMU verifies both mappings are blocked and supervisor writes fault on IST3 at both boundaries
