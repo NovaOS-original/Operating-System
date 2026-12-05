@@ -720,7 +720,7 @@ static int verify_vmm_address_space_user_mapping(
     if (!checks_ok)
         return 0;
 
-    const struct nova_vmm_user_frame stale_frame = frame;
+    struct nova_vmm_user_frame stale_frame = frame;
     const uint64_t frame_physical = frame.physical_address;
     if (frame_physical > UINT64_MAX - hhdm_offset ||
         !nova_vmm_is_canonical(hhdm_offset + frame_physical)) {
@@ -899,7 +899,7 @@ cleanup:
         recycled.slot == stale_frame.slot &&
         recycled.generation != stale_frame.generation &&
         !nova_vmm_user_frame_query(&stale_frame, &references, &release_pending) &&
-        !nova_vmm_user_frame_release((struct nova_vmm_user_frame *)&stale_frame) &&
+        !nova_vmm_user_frame_release(&stale_frame) &&
         nova_vmm_user_frame_release(&recycled) && !recycled.ready;
 
     return checks_ok;
