@@ -91,6 +91,10 @@ def main():
             "PS/2 keyboard: IRQ1 routed through IOAPIC GSI",
             args.timeout,
         )
+        # The kernel runs a bounded ring-3 stdin poll before starting the
+        # interactive shell. Wait for the prompt so this shell test does not
+        # accidentally feed its first character to that earlier user task.
+        wait_for_log(args.log, "NOVA> ", args.timeout)
 
         sequence = 2
         for character in "keyboard":
