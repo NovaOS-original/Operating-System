@@ -2452,7 +2452,7 @@ void kernel_main(void) {
         address_space_probe_ok &&
         nova_process_run_user_mode_smoke_test(hhdm->offset);
     console_write(user_mode_probe_ok ?
-        "Process manager: CPL3 exit/write, managed user copy, #UD/#PF containment and cleanup verified.\\n" :
+        "Process manager: CPL3 exit/write, #UD and user #PF containment (not-present and protection) verified.\\n" :
         "Process manager: ring-3 user-mode smoke test failed.\\n");
 
     /* All live mappings and TSS stacks are ready; hand off the active RSP. */
