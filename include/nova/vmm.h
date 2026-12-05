@@ -16,6 +16,7 @@
 #define NOVA_VMM_USER_PML4_INDEX 224u
 
 #define NOVA_VMM_ADDRESS_SPACE_CAPACITY 8u
+#define NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS 256u
 
 struct nova_vmm_address_space {
     uint64_t root_physical;
@@ -57,6 +58,18 @@ int nova_vmm_address_space_create(struct nova_vmm_address_space *space);
 int nova_vmm_address_space_translate(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t *physical_address, uint64_t *effective_flags);
+/* Map a caller-owned physical frame into a clone's reserved user aperture. */
+int nova_vmm_address_space_map(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t physical_address, uint64_t flags);
+/* Change permissions on an existing user mapping; W+X is always rejected. */
+int nova_vmm_address_space_protect(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t flags);
+/* Remove a user mapping and return its caller-owned physical frame address. */
+int nova_vmm_address_space_unmap(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    uint64_t *physical_address);
 /* Switch to a clone or restore the original kernel root. Single-CPU only. */
 int nova_vmm_address_space_activate(
     const struct nova_vmm_address_space *space);
