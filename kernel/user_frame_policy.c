@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdint.h>
 #include "nova/user_frame_policy.h"
 
