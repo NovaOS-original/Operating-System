@@ -743,25 +743,22 @@ static int verify_vmm_address_space_user_mapping(
         goto cleanup;
     }
 
-    first_mapping = nova_vmm_address_space_map(
-        space, first_virtual, frame_physical,
-        NOVA_VMM_USER | NOVA_VMM_WRITE);
+    first_mapping = nova_vmm_address_space_map_frame(
+        space, first_virtual, &frame, NOVA_VMM_USER | NOVA_VMM_WRITE);
     if (!first_mapping) {
         failure_stage = 3u;
         goto cleanup;
     }
 
-    alias_mapping = nova_vmm_address_space_map(
-        space, alias_virtual, frame_physical,
-        NOVA_VMM_USER | NOVA_VMM_WRITE);
+    alias_mapping = nova_vmm_address_space_map_frame(
+        space, alias_virtual, &frame, NOVA_VMM_USER | NOVA_VMM_WRITE);
     if (!alias_mapping) {
         failure_stage = 4u;
         goto cleanup;
     }
 
-    second_mapping = nova_vmm_address_space_map(
-        &second_space, first_virtual, frame_physical,
-        NOVA_VMM_USER | NOVA_VMM_WRITE);
+    second_mapping = nova_vmm_address_space_map_frame(
+        &second_space, first_virtual, &frame, NOVA_VMM_USER | NOVA_VMM_WRITE);
     if (!second_mapping) {
         failure_stage = 5u;
         goto cleanup;
@@ -783,8 +780,8 @@ static int verify_vmm_address_space_user_mapping(
 
     uint64_t kernel_physical = 0u;
     if (nova_vmm_translate(first_virtual, &kernel_physical, NULL) ||
-        nova_vmm_address_space_map(
-            &second_space, alias_virtual, frame_physical,
+        nova_vmm_address_space_map_frame(
+            &second_space, alias_virtual, &frame,
             NOVA_VMM_USER | NOVA_VMM_WRITE) ||
         nova_vmm_address_space_map(
             &second_space, NOVA_VMM_USER_LIMIT, frame_physical, NOVA_VMM_USER) ||
@@ -880,7 +877,9 @@ static int verify_vmm_address_space_user_mapping(
         goto cleanup;
     }
     first_mapping = 0;
-    if (nova_vmm_user_frame_query(&frame, &references, &release_pending)) {
+    if (nova_vmm_user_frame_query(&frame, &references, &release_pending) ||
+        nova_vmm_address_space_map_frame(
+            space, first_virtual, &frame, NOVA_VMM_USER)) {
         failure_stage = 22u;
         goto cleanup;
     }
