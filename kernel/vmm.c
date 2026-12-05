@@ -3,6 +3,7 @@
 #include "nova/pmm.h"
 #include "nova/vmm.h"
 #include "nova/vmm_guard_policy.h"
+#include "nova/user_frame_policy.h"
 
 #define X86_PAGE_PRESENT (1ull << 0)
 #define X86_PAGE_WRITE   (1ull << 1)
@@ -35,6 +36,16 @@ struct vmm_address_space_record {
     uint8_t ready;
 };
 static struct vmm_address_space_record address_space_records[NOVA_VMM_ADDRESS_SPACE_CAPACITY];
+struct vmm_user_frame_record {
+    uint64_t physical_address;
+    uint64_t generation;
+    uint32_t references;
+    uint8_t release_pending;
+    uint8_t ready;
+};
+static struct vmm_user_frame_record
+    user_frame_records[NOVA_VMM_USER_FRAME_CAPACITY];
+static uint64_t next_user_frame_generation = 1u;
 static uint64_t next_address_space_generation = 1u;
 static uint64_t map_operations;
 static uint64_t unmap_operations;
@@ -50,6 +61,45 @@ static uint8_t pat_uc_index = 0xffu;
 static uint8_t pat_write_through_index = 0xffu;
 static int translate_from_root(uint64_t table_root, uint64_t virtual_address,
                                uint64_t *physical_address, uint64_t *effective_flags);
+
+static size_t user_frame_find_physical(uint64_t physical_address) {
+    for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i) {
+        if (user_frame_records[i].ready &&
+            user_frame_records[i].physical_address == physical_address)
+            return i;
+    }
+    return NOVA_VMM_USER_FRAME_CAPACITY;
+}
+
+static int user_frame_handle_valid(const struct nova_vmm_user_frame *frame) {
+    if (!vmm_ready || frame == NULL || !frame->ready ||
+        frame->slot >= NOVA_VMM_USER_FRAME_CAPACITY ||
+        frame->physical_address == 0u || frame->generation == 0u)
+        return 0;
+    const struct vmm_user_frame_record *record =
+        &user_frame_records[frame->slot];
+    return record->ready &&
+           record->physical_address == frame->physical_address &&
+           record->generation == frame->generation;
+}
+
+static int user_frame_try_reclaim(size_t slot) {
+    if (slot >= NOVA_VMM_USER_FRAME_CAPACITY)
+        return 0;
+    struct vmm_user_frame_record *record = &user_frame_records[slot];
+    if (!record->ready ||
+        !nova_user_frame_policy_should_reclaim(record->references,
+                                               record->release_pending))
+        return 1;
+    if (record->physical_address > UINT64_MAX - hhdm_offset)
+        return 0;
+    const uint64_t virtual_address = hhdm_offset + record->physical_address;
+    if (!nova_vmm_is_canonical(virtual_address) ||
+        !nova_pmm_free_page((void *)(uintptr_t)virtual_address))
+        return 0;
+    *record = (struct vmm_user_frame_record){0};
+    return 1;
+}
 
 static void cpuid(uint32_t leaf, uint32_t subleaf,
                   uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
@@ -356,16 +406,23 @@ int nova_vmm_init(uint64_t offset) {
     if (root_physical == 0) return 0;
     kernel_root_physical = root_physical;
     next_address_space_generation = 1u;
+    next_user_frame_generation = 1u;
     for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
         address_space_records[i] = (struct vmm_address_space_record){0};
+    for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i)
+        user_frame_records[i] = (struct vmm_user_frame_record){0};
     root_table = table_from_physical(root_physical);
     if (root_table == NULL) return 0;
     owned_table_count = 0;
     reclaimed_page_table_count = 0;
     next_address_space_generation = 1u;
+    next_user_frame_generation = 1u;
     for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
         address_space_records[i] =
             (struct vmm_address_space_record){0};
+    for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i)
+        user_frame_records[i] =
+            (struct vmm_user_frame_record){0};
     for (size_t i = 0; i < NOVA_VMM_MAX_GUARD_PAGES; ++i)
         guard_virtual_pages[i] = 0u;
 
@@ -452,6 +509,102 @@ int nova_vmm_address_space_translate(
                                physical_address, effective_flags);
 }
 
+int nova_vmm_user_frame_alloc(struct nova_vmm_user_frame *frame) {
+    if (!vmm_ready || frame == NULL || frame->ready ||
+        next_user_frame_generation == 0u ||
+        next_user_frame_generation == UINT64_MAX)
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    size_t slot = NOVA_VMM_USER_FRAME_CAPACITY;
+    for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i) {
+        if (!user_frame_records[i].ready) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == NOVA_VMM_USER_FRAME_CAPACITY) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    void *page = nova_pmm_alloc_page();
+    if (page == NULL) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const uint64_t physical_address = physical_from_hhdm_pointer(page);
+    if (physical_address == UINT64_MAX || physical_address == 0u) {
+        (void)nova_pmm_free_page(page);
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    const uint64_t generation = next_user_frame_generation++;
+    user_frame_records[slot] = (struct vmm_user_frame_record){
+        .physical_address = physical_address,
+        .generation = generation,
+        .references = 0u,
+        .release_pending = 0u,
+        .ready = 1u
+    };
+    *frame = (struct nova_vmm_user_frame){
+        .physical_address = physical_address,
+        .generation = generation,
+        .slot = (uint32_t)slot,
+        .ready = 1u
+    };
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_user_frame_release(struct nova_vmm_user_frame *frame) {
+    if (!user_frame_handle_valid(frame))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (!user_frame_handle_valid(frame)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    struct vmm_user_frame_record *record = &user_frame_records[frame->slot];
+    if (!nova_user_frame_policy_request_release(record->references,
+                                                &record->release_pending)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
+    if (nova_user_frame_policy_should_reclaim(record->references,
+                                              record->release_pending)) {
+        if (!user_frame_try_reclaim(frame->slot)) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+        *frame = (struct nova_vmm_user_frame){0};
+    }
+    irq_restore(saved_flags);
+    return 1;
+}
+
+int nova_vmm_user_frame_query(const struct nova_vmm_user_frame *frame,
+                              uint32_t *references, uint8_t *release_pending) {
+    if (references == NULL || release_pending == NULL ||
+        !user_frame_handle_valid(frame))
+        return 0;
+
+    const uint64_t saved_flags = irq_save();
+    if (!user_frame_handle_valid(frame)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const struct vmm_user_frame_record *record =
+        &user_frame_records[frame->slot];
+    *references = record->references;
+    *release_pending = record->release_pending;
+    irq_restore(saved_flags);
+    return 1;
+}
+
 int nova_vmm_address_space_map(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t physical_address, uint64_t flags) {
@@ -476,6 +629,17 @@ int nova_vmm_address_space_map(
         irq_restore(saved_flags);
         return 0;
     }
+    const size_t managed_frame_slot =
+        user_frame_find_physical(physical_address);
+    struct vmm_user_frame_record *managed_frame =
+        managed_frame_slot < NOVA_VMM_USER_FRAME_CAPACITY
+            ? &user_frame_records[managed_frame_slot] : NULL;
+    if (managed_frame != NULL &&
+        !nova_user_frame_policy_can_retain(managed_frame->references,
+                                           managed_frame->release_pending)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
 
     /* Never overwrite an existing translation or broaden its ancestors. */
     uint64_t existing_physical = 0u;
@@ -496,6 +660,13 @@ int nova_vmm_address_space_map(
         return 0;
     }
     if (walk.leaf == NULL || (*walk.leaf & X86_PAGE_PRESENT) != 0u) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    if (managed_frame != NULL &&
+        !nova_user_frame_policy_retain(&managed_frame->references,
+                                       managed_frame->release_pending)) {
+        reclaim_empty_owned_tables(&walk, virtual_address);
         irq_restore(saved_flags);
         return 0;
     }
@@ -620,11 +791,27 @@ int nova_vmm_address_space_unmap(
     }
 
     *physical_address = *walk.leaf & physical_address_mask;
+    const size_t managed_frame_slot = user_frame_find_physical(mapped_physical);
+    if (managed_frame_slot < NOVA_VMM_USER_FRAME_CAPACITY &&
+        user_frame_records[managed_frame_slot].references == 0u) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+
     *walk.leaf = 0u;
     __asm__ volatile ("mfence" : : : "memory");
     if (space->root_physical == root_physical)
         invalidate_page(virtual_address);
     reclaim_empty_owned_tables(&walk, virtual_address);
+    if (managed_frame_slot < NOVA_VMM_USER_FRAME_CAPACITY) {
+        struct vmm_user_frame_record *managed_frame =
+            &user_frame_records[managed_frame_slot];
+        if (!nova_user_frame_policy_drop(&managed_frame->references)) {
+            irq_restore(saved_flags);
+            return 0;
+        }
+        (void)user_frame_try_reclaim(managed_frame_slot);
+    }
     --record->user_mapping_count;
     ++unmap_operations;
     irq_restore(saved_flags);
