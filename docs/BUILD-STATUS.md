@@ -129,7 +129,7 @@ This is still a single-CPU memory-management foundation, not process isolation. 
 
 ## M3 — Managed user-frame ownership and reference counting
 
-The VMM now offers generation-checked handles for up to 2,048 managed user frames. Mapping a managed frame into any registered clone increments its mapping reference count; each successful unmap decrements it. A release request marks the frame pending and prevents new mappings. The physical page is returned to PMM only when the last mapping is removed. If a PMM free attempt fails, the zero-reference pending record remains available for a safe retry.
+The VMM now offers generation-checked handles for up to 2,048 managed user frames. A handle-validated map API verifies the live generation before mapping, while the legacy raw-physical API remains available for caller-owned frames. Mapping a managed frame into any registered clone increments its mapping reference count; each successful unmap decrements it. A release request marks the frame pending and prevents new mappings. The physical page is returned to PMM only when the last mapping is removed. If a PMM free attempt fails, the zero-reference pending record remains available for a safe retry.
 
 Stale handles are rejected after a registry slot is reused with a new generation. Caller-owned physical frames remain supported by the existing map API, but they are not entered into the managed-frame registry and remain the caller's responsibility. A managed frame must be released through its generation-checked handle, not directly through PMM.
 
