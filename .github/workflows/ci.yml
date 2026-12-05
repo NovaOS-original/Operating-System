@@ -46,6 +46,7 @@ jobs:
              grep -q "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, cross-address-space isolation and region-wide reclaim verified" build/qemu-serial.log && \
              grep -q "Virtual-memory manager: cloned kernel root, shared supervisor mappings, CR3 switch/restore and root reclamation verified" build/qemu-serial.log && \
              grep -q "Process manager: CPL3 entry, isolated user code/stack, DPL3 int 0x80 exit and guarded RSP0 return verified" build/qemu-serial.log && \
+             grep -q "Process manager: user-mode page fault recorded and contained; kernel resumed and user mappings reclaimed" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
              grep -q "Kernel heap: low/high boundary guard pages reserved and VMM mapping blocked" build/qemu-serial.log && \
              grep -q "Kernel stacks: guarded page-backed allocation, supervisor NX permissions, release and slot reuse verified" build/qemu-serial.log && \
@@ -99,6 +100,7 @@ jobs:
              grep -q "Virtual-memory manager: new kernel PML4 mappings, shared permission updates and final unmap propagated to live clones" build/qemu-uefi-serial.log && \
              grep -q "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, cross-address-space isolation and region-wide reclaim verified" build/qemu-uefi-serial.log && \
              grep -q "Process manager: CPL3 entry, isolated user code/stack, DPL3 int 0x80 exit and guarded RSP0 return verified" build/qemu-uefi-serial.log && \
+             grep -q "Process manager: user-mode page fault recorded and contained; kernel resumed and user mappings reclaimed" build/qemu-uefi-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-uefi-serial.log; then
             echo "NOVA OS Limine UEFI boot and memory-isolation smoke test passed under OVMF."
           else
