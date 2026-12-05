@@ -5,12 +5,22 @@
 
 struct nova_interrupt_frame;
 
-/* Runs a minimal ring-3 task in a fresh isolated address space and expects
-   syscall exit status 42. Returns 1 only after CR3 and every mapping are
-   safely restored/reclaimed. */
-int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset);
+struct nova_process_user_fault {
+    uint64_t vector;
+    uint64_t error_code;
+    uint64_t instruction_pointer;
+    uint64_t fault_address;
+};
 
-/* Called only from the DPL3 int 0x80 gate. */
+/* Runs a minimal ring-3 exit syscall test in a fresh isolated address space. */
+int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset);
+/* Verifies a user #PF is contained to the task, then reclaims its address space. */
+int nova_process_run_user_fault_smoke_test(uint64_t hhdm_offset);
+
+/* Called only from DPL3 interrupt/syscall paths. */
 void nova_process_handle_syscall(struct nova_interrupt_frame *frame);
+__attribute__((noreturn))
+void nova_process_handle_user_exception(struct nova_interrupt_frame *frame);
+int nova_process_get_last_user_fault(struct nova_process_user_fault *fault);
 
 #endif

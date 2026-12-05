@@ -158,9 +158,16 @@ void nova_interrupt_dispatch(struct nova_interrupt_frame *frame) {
         return;
     }
 
-    if (frame->vector < 32u || frame->vector >= 48u) {
+    if (frame->vector < 32u) {
+        if ((frame->cs & 3u) == 3u &&
+            frame->vector != 2u && frame->vector != 8u &&
+            frame->vector != 18u) {
+            nova_process_handle_user_exception(frame);
+        }
         fatal_exception(frame);
     }
+    if (frame->vector >= 48u)
+        fatal_exception(frame);
 
     /* IRQ0 is the only enabled legacy interrupt in this milestone. */
     if (frame->vector == 32u) {
