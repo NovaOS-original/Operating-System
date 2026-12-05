@@ -3,26 +3,81 @@
 #include "nova/process.h"
 #include "nova/interrupts.h"
 #include "nova/vmm.h"
+#include "nova/serial.h"
 
 #define NOVA_PAGE_SIZE 4096u
 #define NOVA_USER_TEST_CODE_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02000000))
 #define NOVA_USER_TEST_STACK_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02002000))
+#define NOVA_USER_TEST_MESSAGE_OFFSET 0x100u
+#define NOVA_USER_TEST_MESSAGE_BASE (NOVA_USER_TEST_CODE_BASE + NOVA_USER_TEST_MESSAGE_OFFSET)
 #define NOVA_USER_TEST_EXIT_SYSCALL 1u
+#define NOVA_USER_TEST_WRITE_SYSCALL 2u
+#define NOVA_USER_TEST_GETPID_SYSCALL 3u
 #define NOVA_USER_TEST_EXIT_STATUS 42u
 #define NOVA_USER_FAULT_EXIT_BASE UINT64_C(0xffffffffffff0000)
 #define NOVA_USER_FAULT_ADDRESS (NOVA_VMM_USER_BASE + UINT64_C(0x1000))
 #define NOVA_USER_PAGE_FAULT_VECTOR 14u
+#define NOVA_PROCESS_MAX_WRITE 128u
+#define NOVA_PROCESS_EBADF 9
+#define NOVA_PROCESS_EFAULT 14
+#define NOVA_PROCESS_EINVAL 22
+#define NOVA_PROCESS_ENOSYS 38
+
+enum nova_process_state {
+    NOVA_PROCESS_FREE = 0,
+    NOVA_PROCESS_READY,
+    NOVA_PROCESS_RUNNING,
+    NOVA_PROCESS_EXITED,
+    NOVA_PROCESS_FAULTED
+};
+
+struct nova_process_control_block {
+    uint64_t process_id;
+    uint64_t hhdm_offset;
+    uint64_t exit_status;
+    struct nova_vmm_address_space address_space;
+    enum nova_process_state state;
+};
 
 static volatile uint8_t user_context_active;
+static struct nova_process_control_block active_process;
 static struct nova_process_user_fault last_user_fault;
+static uint64_t next_process_id = 1u;
 
-/* mov eax,1; mov edi,42; int 0x80; ud2. No external pointers are accepted. */
+static volatile uint8_t syscall_write_probe_ok;
+static volatile uint8_t syscall_bad_pointer_probe_ok;
+static volatile uint8_t syscall_getpid_copy_probe_ok;
+
 static const uint8_t user_exit_code[] = {
     0xb8u, 0x01u, 0x00u, 0x00u, 0x00u,
     0xbfu, 0x2au, 0x00u, 0x00u, 0x00u,
     0xcdu, 0x80u,
     0x0fu, 0x0bu
 };
+
+/* The payload performs: write(valid), write(invalid), getpid(user pointer), exit(42). */
+static const uint8_t user_syscall_code[] = {
+    0xb8u,0x02u,0x00u,0x00u,0x00u,
+    0xbfu,0x01u,0x00u,0x00u,0x00u,
+    0x48u,0xbeu,0x00u,0x01u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
+    0xbau,0x2fu,0x00u,0x00u,0x00u,
+    0xcdu,0x80u,
+    0xb8u,0x02u,0x00u,0x00u,0x00u,
+    0xbfu,0x01u,0x00u,0x00u,0x00u,
+    0x48u,0xbeu,0x00u,0x10u,0x00u,0x00u,0x00u,0x70u,0x00u,0x00u,
+    0xbau,0x04u,0x00u,0x00u,0x00u,
+    0xcdu,0x80u,
+    0xb8u,0x03u,0x00u,0x00u,0x00u,
+    0x48u,0xbfu,0x00u,0x21u,0x00u,0x02u,0x00u,0x70u,0x00u,0x00u,
+    0xcdu,0x80u,
+    0xb8u,0x01u,0x00u,0x00u,0x00u,
+    0xbfu,0x2au,0x00u,0x00u,0x00u,
+    0xcdu,0x80u,
+    0x0fu,0x0bu
+};
+
+static const uint8_t user_syscall_message[] =
+    "NOVA ring-3 syscall: bounded copy-in/out works\n";
 
 /* mov rax,unmapped_user_va; mov rbx,[rax]; ud2. Expected to raise #PF. */
 static const uint8_t user_fault_code[] = {
@@ -35,8 +90,143 @@ extern uint64_t nova_user_context_enter(uint64_t entry, uint64_t stack);
 extern __attribute__((noreturn)) void
 nova_user_context_exit(uint64_t status);
 
+static int user_span_valid(uint64_t address, size_t length) {
+    if (length == 0u)
+        return address >= NOVA_VMM_USER_BASE &&
+               address <= NOVA_VMM_USER_LIMIT;
+    return address >= NOVA_VMM_USER_BASE &&
+           address < NOVA_VMM_USER_LIMIT &&
+           (uint64_t)length <= NOVA_VMM_USER_LIMIT - address;
+}
+
+/* Read user virtual memory through translations; never dereference user VA
+   directly while the kernel is servicing a syscall. */
+static int copy_from_user(void *destination, uint64_t source, size_t length) {
+    if (destination == NULL || !user_context_active ||
+        active_process.state != NOVA_PROCESS_RUNNING ||
+        !active_process.address_space.ready ||
+        !user_span_valid(source, length))
+        return 0;
+
+    uint8_t *out = (uint8_t *)destination;
+    size_t remaining = length;
+    uint64_t cursor = source;
+
+    while (remaining > 0u) {
+        uint64_t physical = 0u;
+        uint64_t flags = 0u;
+        if (!nova_vmm_address_space_translate(
+                &active_process.address_space, cursor, &physical, &flags) ||
+            (flags & NOVA_VMM_USER) == 0u ||
+            physical > UINT64_MAX - active_process.hhdm_offset)
+            return 0;
+
+        const size_t page_offset = (size_t)(cursor & (NOVA_PAGE_SIZE - 1u));
+        size_t chunk = NOVA_PAGE_SIZE - page_offset;
+        if (chunk > remaining) chunk = remaining;
+
+        const volatile uint8_t *in =
+            (const volatile uint8_t *)(uintptr_t)
+                (active_process.hhdm_offset + physical);
+        for (size_t i = 0; i < chunk; ++i)
+            out[i] = in[i];
+
+        out += chunk;
+        cursor += (uint64_t)chunk;
+        remaining -= chunk;
+    }
+    return 1;
+}
+
+/* Write kernel-owned bytes only to user-writable pages. */
+static int copy_to_user(uint64_t destination, const void *source,
+                        size_t length) {
+    if (source == NULL || !user_context_active ||
+        active_process.state != NOVA_PROCESS_RUNNING ||
+        !active_process.address_space.ready ||
+        !user_span_valid(destination, length))
+        return 0;
+
+    const uint8_t *in = (const uint8_t *)source;
+    size_t remaining = length;
+    uint64_t cursor = destination;
+
+    while (remaining > 0u) {
+        uint64_t physical = 0u;
+        uint64_t flags = 0u;
+        if (!nova_vmm_address_space_translate(
+                &active_process.address_space, cursor, &physical, &flags) ||
+            (flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
+                (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+            physical > UINT64_MAX - active_process.hhdm_offset)
+            return 0;
+
+        const size_t page_offset = (size_t)(cursor & (NOVA_PAGE_SIZE - 1u));
+        size_t chunk = NOVA_PAGE_SIZE - page_offset;
+        if (chunk > remaining) chunk = remaining;
+
+        volatile uint8_t *out =
+            (volatile uint8_t *)(uintptr_t)
+                (active_process.hhdm_offset + physical);
+        for (size_t i = 0; i < chunk; ++i)
+            out[i] = in[i];
+
+        in += chunk;
+        cursor += (uint64_t)chunk;
+        remaining -= chunk;
+    }
+    return 1;
+}
+
+static int64_t syscall_write(uint64_t descriptor, uint64_t user_buffer,
+                             uint64_t length) {
+    if (descriptor != 1u && descriptor != 2u)
+        return -NOVA_PROCESS_EBADF;
+    if (length > NOVA_PROCESS_MAX_WRITE)
+        return -NOVA_PROCESS_EINVAL;
+
+    uint8_t buffer[NOVA_PROCESS_MAX_WRITE];
+    if (length != 0u &&
+        !copy_from_user(buffer, user_buffer, (size_t)length)) {
+        if (user_buffer == NOVA_USER_FAULT_ADDRESS && length == 4u)
+            syscall_bad_pointer_probe_ok = 1u;
+        return -NOVA_PROCESS_EFAULT;
+    }
+
+    if (user_buffer == NOVA_USER_TEST_MESSAGE_BASE &&
+        length == sizeof(user_syscall_message) - 1u) {
+        size_t i = 0u;
+        while (i < (size_t)length &&
+               buffer[i] == user_syscall_message[i])
+            ++i;
+        if (i == (size_t)length)
+            syscall_write_probe_ok = 1u;
+    }
+
+    for (size_t i = 0; i < (size_t)length; ++i) {
+        if (buffer[i] == '\n')
+            nova_serial_putc('\r');
+        nova_serial_putc((char)buffer[i]);
+    }
+    return (int64_t)length;
+}
+
+static int64_t syscall_getpid(uint64_t user_output) {
+    const uint64_t pid = active_process.process_id;
+    uint64_t round_trip = 0u;
+    if (!copy_to_user(user_output, &pid, sizeof(pid)))
+        return -NOVA_PROCESS_EFAULT;
+    if (!copy_from_user(&round_trip, user_output, sizeof(round_trip)) ||
+        round_trip != pid)
+        return -NOVA_PROCESS_EFAULT;
+    syscall_getpid_copy_probe_ok = 1u;
+    return (int64_t)pid;
+}
+
 static uint64_t run_user_payload(uint64_t hhdm_offset,
-                                 const uint8_t *payload, size_t payload_size) {
+                                 const uint8_t *payload, size_t payload_size,
+                                 const uint8_t *extra, size_t extra_size,
+                                 size_t extra_offset) {
     struct nova_vmm_address_space space = {0};
     struct nova_vmm_user_region code_region = {0};
     struct nova_vmm_user_region stack_region = {0};
@@ -45,7 +235,10 @@ static uint64_t run_user_payload(uint64_t hhdm_offset,
     int address_space_active = 0;
 
     if (hhdm_offset == 0u || payload == NULL || payload_size == 0u ||
-        payload_size > NOVA_PAGE_SIZE || user_context_active)
+        payload_size > NOVA_PAGE_SIZE || user_context_active ||
+        (extra_size != 0u &&
+         (extra == NULL || extra_offset > NOVA_PAGE_SIZE ||
+          extra_size > NOVA_PAGE_SIZE - extra_offset)))
         return UINT64_MAX;
 
     if (!nova_vmm_address_space_create(&space))
@@ -67,16 +260,32 @@ static uint64_t run_user_payload(uint64_t hhdm_offset,
         (volatile uint8_t *)(uintptr_t)(hhdm_offset + code_physical);
     for (size_t i = 0; i < payload_size; ++i)
         destination[i] = payload[i];
+    for (size_t i = 0; i < extra_size; ++i)
+        destination[extra_offset + i] = extra[i];
+
+    if (next_process_id == 0u || next_process_id == UINT64_MAX)
+        goto cleanup;
+    active_process.process_id = next_process_id++;
+    active_process.hhdm_offset = hhdm_offset;
+    active_process.address_space = space;
+    active_process.exit_status = UINT64_MAX;
+    active_process.state = NOVA_PROCESS_READY;
 
     if (!nova_vmm_address_space_activate(&space))
         goto cleanup;
     address_space_active = 1;
     user_context_active = 1u;
+    active_process.state = NOVA_PROCESS_RUNNING;
 
     const uint64_t user_stack =
         NOVA_USER_TEST_STACK_BASE + NOVA_PAGE_SIZE - 16u;
     result = nova_user_context_enter(NOVA_USER_TEST_CODE_BASE, user_stack);
     user_context_active = 0u;
+
+    if (active_process.state == NOVA_PROCESS_RUNNING) {
+        active_process.state = NOVA_PROCESS_EXITED;
+        active_process.exit_status = result;
+    }
 
     if (!nova_vmm_address_space_activate_kernel())
         goto cleanup;
@@ -97,26 +306,43 @@ cleanup:
     if (space.ready && !nova_vmm_address_space_destroy(&space))
         for (;;) __asm__ volatile ("cli; hlt");
 
+    active_process = (struct nova_process_control_block){0};
     return result;
 }
 
 void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
-    if (frame == NULL)
-        for (;;) __asm__ volatile ("cli; hlt");
-
-    if (user_context_active &&
-        frame->rax == NOVA_USER_TEST_EXIT_SYSCALL) {
-        /* Exit accepts a scalar status only; no user pointer is dereferenced. */
-        nova_user_context_exit(frame->rdi);
+    if (frame == NULL || !user_context_active ||
+        (frame->cs & 3u) != 3u ||
+        active_process.state != NOVA_PROCESS_RUNNING) {
+        if (frame != NULL)
+            frame->rax = (uint64_t)(int64_t)-NOVA_PROCESS_ENOSYS;
+        return;
     }
 
-    /* Unknown calls are reported without dereferencing any user argument. */
-    frame->rax = UINT64_MAX;
+    switch (frame->rax) {
+        case NOVA_USER_TEST_EXIT_SYSCALL:
+            active_process.state = NOVA_PROCESS_EXITED;
+            active_process.exit_status = frame->rdi;
+            nova_user_context_exit(frame->rdi);
+            break;
+        case NOVA_USER_TEST_WRITE_SYSCALL:
+            frame->rax = (uint64_t)syscall_write(
+                frame->rdi, frame->rsi, frame->rdx);
+            break;
+        case NOVA_USER_TEST_GETPID_SYSCALL:
+            frame->rax = (uint64_t)syscall_getpid(frame->rdi);
+            break;
+        default:
+            frame->rax = (uint64_t)(int64_t)-NOVA_PROCESS_ENOSYS;
+            break;
+    }
 }
 
 __attribute__((noreturn))
 void nova_process_handle_user_exception(struct nova_interrupt_frame *frame) {
-    if (frame == NULL || !user_context_active || (frame->cs & 3u) != 3u ||
+    if (frame == NULL || !user_context_active ||
+        active_process.state != NOVA_PROCESS_RUNNING ||
+        (frame->cs & 3u) != 3u ||
         frame->vector == 2u || frame->vector == 8u || frame->vector == 18u) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -125,13 +351,13 @@ void nova_process_handle_user_exception(struct nova_interrupt_frame *frame) {
     last_user_fault.error_code = frame->error_code;
     last_user_fault.instruction_pointer = frame->rip;
     last_user_fault.fault_address = 0u;
+    active_process.state = NOVA_PROCESS_FAULTED;
     if (frame->vector == NOVA_USER_PAGE_FAULT_VECTOR) {
         uint64_t fault_address = 0u;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(fault_address));
         last_user_fault.fault_address = fault_address;
     }
 
-    /* Terminate only this user context; the saved kernel caller is restored. */
     nova_user_context_exit(NOVA_USER_FAULT_EXIT_BASE | frame->vector);
 }
 
@@ -145,15 +371,31 @@ int nova_process_get_last_user_fault(struct nova_process_user_fault *fault) {
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
     last_user_fault = (struct nova_process_user_fault){0};
     return run_user_payload(hhdm_offset, user_exit_code,
-                            sizeof(user_exit_code)) ==
+                            sizeof(user_exit_code), NULL, 0u, 0u) ==
            NOVA_USER_TEST_EXIT_STATUS;
+}
+
+int nova_process_run_syscall_smoke_test(uint64_t hhdm_offset) {
+    syscall_write_probe_ok = 0u;
+    syscall_bad_pointer_probe_ok = 0u;
+    syscall_getpid_copy_probe_ok = 0u;
+
+    const uint64_t exit_status =
+        run_user_payload(hhdm_offset, user_syscall_code,
+                         sizeof(user_syscall_code), user_syscall_message,
+                         sizeof(user_syscall_message) - 1u,
+                         NOVA_USER_TEST_MESSAGE_OFFSET);
+    return exit_status == NOVA_USER_TEST_EXIT_STATUS &&
+           syscall_write_probe_ok &&
+           syscall_bad_pointer_probe_ok &&
+           syscall_getpid_copy_probe_ok;
 }
 
 int nova_process_run_user_fault_smoke_test(uint64_t hhdm_offset) {
     last_user_fault = (struct nova_process_user_fault){0};
     const uint64_t exit_status =
         run_user_payload(hhdm_offset, user_fault_code,
-                         sizeof(user_fault_code));
+                         sizeof(user_fault_code), NULL, 0u, 0u);
     struct nova_process_user_fault fault = {0};
     return exit_status ==
                (NOVA_USER_FAULT_EXIT_BASE | NOVA_USER_PAGE_FAULT_VECTOR) &&
