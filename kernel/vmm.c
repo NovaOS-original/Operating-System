@@ -977,7 +977,9 @@ int nova_vmm_address_space_alloc_region(
     /* Reject ranges that contain any earlier single-page mapping. */
     for (uint32_t i = 0; i < page_count; ++i) {
         const uint64_t address = base + (uint64_t)i * X86_PAGE_SIZE;
-        if (translate_from_root(space->root_physical, address, NULL, NULL)) {
+        uint64_t existing_physical = 0u;
+        if (translate_from_root(space->root_physical, address,
+                                &existing_physical, NULL)) {
             irq_restore(saved_flags);
             return 0;
         }
