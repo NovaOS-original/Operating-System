@@ -91,7 +91,7 @@ static void write_hex64(uint64_t value) {
     }
 }
 
-static void fatal_exception(const struct interrupt_frame *frame) {
+static void fatal_exception(const struct nova_interrupt_frame *frame) {
     nova_serial_write("\nNOVA FATAL: CPU exception vector=0x");
     write_hex64(frame->vector);
     nova_serial_write(" error=0x");
