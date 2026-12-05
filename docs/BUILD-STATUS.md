@@ -125,3 +125,14 @@ Cloned address spaces now support up to 256 single-page user mappings each insid
 The mapped data frames remain caller-owned. Mapping does not transfer PMM ownership or add reference counts; the caller must keep every frame allocated until unmap succeeds. Empty VMM-owned user page-table branches are reclaimed when the final mapping is removed. The QEMU boot probe maps a frame into a clone, verifies the kernel root cannot translate the user address, activates the clone, writes through the mapping, changes it to read-only/NX, unmaps it, restores the kernel root and releases the caller-owned frame.
 
 This is still a single-CPU memory-management foundation, not process isolation. Ring-3 execution, fault-safe user copies, per-process frame ownership/refcounts, multi-page process regions, kernel-map propagation and SMP TLB shootdowns remain unimplemented.
+
+
+## M3 — Managed user-frame ownership and reference counting
+
+The VMM now offers generation-checked handles for up to 2,048 managed user frames. A handle-validated map API verifies the live generation before mapping, while the legacy raw-physical API remains available for caller-owned frames. Mapping a managed frame into any registered clone increments its mapping reference count; each successful unmap decrements it. A release request marks the frame pending and prevents new mappings. The physical page is returned to PMM only when the last mapping is removed. If a PMM free attempt fails, the zero-reference pending record remains available for a safe retry.
+
+Stale handles are rejected after a registry slot is reused with a new generation. Caller-owned physical frames remain supported by the existing map API, but they are not entered into the managed-frame registry and remain the caller's responsibility. A managed frame must be released through its generation-checked handle, not directly through PMM.
+
+Host tests cover reference overflow, release-pending map rejection, decrement-to-zero behavior and reclamation eligibility. The QEMU boot probe maps one managed page through two virtual aliases in one clone and another clone, verifies a reference count of three, requests release, proves new mappings are rejected, removes mappings one by one, confirms deferred reclamation on the final unmap, and checks that a stale handle cannot release a frame after slot reuse.
+
+This remains a single-CPU memory-management layer. It does not yet provide process-wide multi-page regions, ring-3 execution, per-process virtual memory policies, SMP locks or TLB shootdowns.
