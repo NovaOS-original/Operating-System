@@ -405,12 +405,6 @@ int nova_vmm_init(uint64_t offset) {
     root_physical = read_cr3() & physical_address_mask;
     if (root_physical == 0) return 0;
     kernel_root_physical = root_physical;
-    next_address_space_generation = 1u;
-    next_user_frame_generation = 1u;
-    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
-        address_space_records[i] = (struct vmm_address_space_record){0};
-    for (size_t i = 0; i < NOVA_VMM_USER_FRAME_CAPACITY; ++i)
-        user_frame_records[i] = (struct vmm_user_frame_record){0};
     root_table = table_from_physical(root_physical);
     if (root_table == NULL) return 0;
     owned_table_count = 0;
