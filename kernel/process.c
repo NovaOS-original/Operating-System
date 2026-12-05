@@ -62,9 +62,16 @@ static int run_user_payload(uint64_t hhdm_offset,
     struct nova_vmm_user_region stack_region = {0};
     uint64_t code_physical = 0u;
     uint64_t stack_physical = 0u;
+    uint64_t stack_second_physical = 0u;
     uint64_t code_flags = 0u;
     uint64_t stack_flags = 0u;
+    uint64_t stack_second_flags = 0u;
     uint64_t code_status = 0u;
+    const uint8_t copy_probe[16] = {
+        0x4eu, 0x4fu, 0x56u, 0x41u, 0x2du, 0x55u, 0x53u, 0x45u,
+        0x52u, 0x2du, 0x43u, 0x4fu, 0x50u, 0x59u, 0x21u, 0x7fu
+    };
+    uint8_t copy_back[sizeof(copy_probe)] = {0};
     int address_space_active = 0;
     int passed = 0;
 
@@ -78,7 +85,7 @@ static int run_user_payload(uint64_t hhdm_offset,
             &space, NOVA_USER_TEST_CODE_BASE, 1u,
             NOVA_VMM_USER | NOVA_VMM_EXECUTE, &code_region) ||
         !nova_vmm_address_space_alloc_region(
-            &space, NOVA_USER_TEST_STACK_BASE, 1u,
+            &space, NOVA_USER_TEST_STACK_BASE, 2u,
             NOVA_VMM_USER | NOVA_VMM_WRITE, &stack_region))
         goto cleanup;
 
@@ -87,22 +94,56 @@ static int run_user_payload(uint64_t hhdm_offset,
         !nova_vmm_address_space_translate(
             &space, NOVA_USER_TEST_STACK_BASE, &stack_physical,
             &stack_flags) ||
+        !nova_vmm_address_space_translate(
+            &space, NOVA_USER_TEST_STACK_BASE + NOVA_PAGE_SIZE,
+            &stack_second_physical, &stack_second_flags) ||
         code_physical == 0u || stack_physical == 0u ||
+        stack_second_physical == 0u ||
         code_physical == stack_physical ||
+        code_physical == stack_second_physical ||
+        stack_physical == stack_second_physical ||
         code_physical > UINT64_MAX - hhdm_offset ||
         stack_physical > UINT64_MAX - hhdm_offset ||
+        stack_second_physical > UINT64_MAX - hhdm_offset ||
         (code_flags & (NOVA_VMM_USER | NOVA_VMM_EXECUTE)) !=
             (NOVA_VMM_USER | NOVA_VMM_EXECUTE) ||
         (code_flags & NOVA_VMM_WRITE) != 0u ||
         (stack_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
             (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
-        (stack_flags & NOVA_VMM_EXECUTE) != 0u)
+        (stack_flags & NOVA_VMM_EXECUTE) != 0u ||
+        (stack_second_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) !=
+            (NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+        (stack_second_flags & NOVA_VMM_EXECUTE) != 0u)
         goto cleanup;
 
     /* Both managed regions must start zero-filled before payload installation. */
     if (*(volatile uint64_t *)(uintptr_t)(hhdm_offset + code_physical) != 0u ||
-        *(volatile uint64_t *)(uintptr_t)(hhdm_offset + stack_physical) != 0u)
+        *(volatile uint64_t *)(uintptr_t)(hhdm_offset + stack_physical) != 0u ||
+        *(volatile uint64_t *)(uintptr_t)(hhdm_offset + stack_second_physical) != 0u)
         goto cleanup;
+
+    /* Exercise a managed copy that crosses from page one into page two. */
+    const uint64_t copy_user_address =
+        NOVA_USER_TEST_STACK_BASE + NOVA_PAGE_SIZE - 8u;
+    if (!nova_vmm_address_space_copy_to_user(
+            &space, copy_user_address, copy_probe, sizeof(copy_probe)) ||
+        !nova_vmm_address_space_copy_from_user(
+            &space, copy_back, copy_user_address, sizeof(copy_back)) ||
+        nova_vmm_address_space_copy_to_user(
+            &space, NOVA_USER_TEST_CODE_BASE, copy_probe, sizeof(copy_probe)) ||
+        nova_vmm_address_space_copy_from_user(
+            &space, copy_back, NOVA_USER_TEST_STACK_BASE + 2u * NOVA_PAGE_SIZE,
+            sizeof(copy_back)) ||
+        nova_vmm_address_space_copy_to_user(
+            &space, NOVA_VMM_USER_LIMIT - 4u, copy_probe, sizeof(copy_probe)) ||
+        nova_vmm_address_space_copy_to_user(
+            &space, copy_user_address, copy_probe,
+            NOVA_VMM_MAX_USER_COPY_BYTES + 1u))
+        goto cleanup;
+    for (size_t i = 0; i < sizeof(copy_probe); ++i) {
+        if (copy_back[i] != copy_probe[i])
+            goto cleanup;
+    }
 
     volatile uint8_t *destination =
         (volatile uint8_t *)(uintptr_t)(hhdm_offset + code_physical);
@@ -115,7 +156,7 @@ static int run_user_payload(uint64_t hhdm_offset,
     user_context_active = 1u;
 
     const uint64_t user_stack =
-        NOVA_USER_TEST_STACK_BASE + NOVA_PAGE_SIZE - 16u;
+        NOVA_USER_TEST_STACK_BASE + 2u * NOVA_PAGE_SIZE - 16u;
     code_status = nova_user_context_enter(
         NOVA_USER_TEST_CODE_BASE, user_stack);
     user_context_active = 0u;
