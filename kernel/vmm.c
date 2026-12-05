@@ -442,6 +442,46 @@ int nova_vmm_init(uint64_t offset) {
     return 1;
 }
 
+struct vmm_kernel_root_snapshot {
+    volatile uint64_t *roots[NOVA_VMM_ADDRESS_SPACE_CAPACITY];
+};
+
+/* Preflight every live clone before changing a kernel PML4 entry. */
+static int snapshot_kernel_roots(struct vmm_kernel_root_snapshot *snapshot) {
+    if (!vmm_ready || snapshot == NULL ||
+        root_physical != kernel_root_physical || root_table == NULL)
+        return 0;
+
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i)
+        snapshot->roots[i] = NULL;
+
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i) {
+        if (!address_space_records[i].ready)
+            continue;
+        snapshot->roots[i] =
+            table_from_physical(address_space_records[i].root_physical);
+        if (snapshot->roots[i] == NULL)
+            return 0;
+    }
+    return 1;
+}
+
+/* Kernel PML4 entries are shared by reference, but a new top-level entry must
+   be published to every existing clone before any clone may run again. */
+static void publish_kernel_pml4_entry(
+    const struct vmm_kernel_root_snapshot *snapshot, uint16_t index) {
+    if (snapshot == NULL || index >= 512u ||
+        index == NOVA_VMM_USER_PML4_INDEX || root_table == NULL)
+        return;
+
+    const uint64_t entry = root_table[index];
+    for (size_t i = 0; i < NOVA_VMM_ADDRESS_SPACE_CAPACITY; ++i) {
+        if (snapshot->roots[i] != NULL)
+            snapshot->roots[i][index] = entry;
+    }
+    __asm__ volatile ("mfence" : : : "memory");
+}
+
 static int address_space_handle_valid(
     const struct nova_vmm_address_space *space) {
     if (!vmm_ready || space == NULL || !space->ready ||
@@ -1152,7 +1192,8 @@ int nova_vmm_address_space_destroy(struct nova_vmm_address_space *space) {
 }
 
 int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
-    if (!vmm_ready || !nova_vmm_validate_kernel_mapping(virtual_address, flags) ||
+    if (!vmm_ready || root_physical != kernel_root_physical ||
+        !nova_vmm_validate_kernel_mapping(virtual_address, flags) ||
         (physical_address & (X86_PAGE_SIZE - 1ull)) != 0 ||
         (physical_address & ~physical_address_mask) != 0 ||
         !nova_vmm_validate_flags(flags) ||
@@ -1162,6 +1203,11 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
         return 0;
 
     const uint64_t saved_flags = irq_save();
+    struct vmm_kernel_root_snapshot root_snapshot;
+    if (!snapshot_kernel_roots(&root_snapshot)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
     if (guard_page_is_reserved(virtual_address)) {
         irq_restore(saved_flags);
         return 0;
@@ -1188,6 +1234,9 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
     else if ((flags & NOVA_VMM_WRITE_THROUGH) != 0)
         apply_pat_index(&entry, pat_write_through_index);
     if ((flags & NOVA_VMM_EXECUTE) == 0) entry |= X86_PAGE_NX;
+    /* Publish the new root branch before a clone can be scheduled. */
+    publish_kernel_pml4_entry(
+        &root_snapshot, (uint16_t)((virtual_address >> 39) & 0x1ffu));
     *walk.leaf = entry;
     invalidate_page(virtual_address);
     ++map_operations;
@@ -1196,7 +1245,8 @@ int nova_vmm_map(uint64_t virtual_address, uint64_t physical_address, uint64_t f
 }
 
 int nova_vmm_protect(uint64_t virtual_address, uint64_t flags) {
-    if (!vmm_ready || !nova_vmm_validate_kernel_mapping(virtual_address, flags) ||
+    if (!vmm_ready || root_physical != kernel_root_physical ||
+        !nova_vmm_validate_kernel_mapping(virtual_address, flags) ||
         ((flags & NOVA_VMM_CACHE_DISABLE) != 0u && pat_uc_index == 0xffu) ||
         ((flags & NOVA_VMM_WRITE_THROUGH) != 0u &&
          pat_write_through_index == 0xffu))
@@ -1286,11 +1336,17 @@ int nova_vmm_guard_release(uint64_t virtual_address) {
 }
 
 int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
-    if (!vmm_ready || physical_address == NULL ||
+    if (!vmm_ready || root_physical != kernel_root_physical ||
+        physical_address == NULL ||
         !nova_vmm_validate_kernel_mapping(virtual_address, 0u))
         return 0;
 
     const uint64_t saved_flags = irq_save();
+    struct vmm_kernel_root_snapshot root_snapshot;
+    if (!snapshot_kernel_roots(&root_snapshot)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
     struct page_table_walk walk;
     if (!locate_page_tables(virtual_address, &walk, 0, 0, 0) ||
         walk.leaf == NULL || (*walk.leaf & X86_PAGE_PRESENT) == 0) {
@@ -1302,6 +1358,8 @@ int nova_vmm_unmap(uint64_t virtual_address, uint64_t *physical_address) {
     *walk.leaf = 0;
     invalidate_page(virtual_address);
     reclaim_empty_owned_tables(&walk, virtual_address);
+    publish_kernel_pml4_entry(
+        &root_snapshot, (uint16_t)((virtual_address >> 39) & 0x1ffu));
     ++unmap_operations;
     irq_restore(saved_flags);
     return 1;
