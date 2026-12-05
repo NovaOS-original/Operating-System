@@ -599,6 +599,24 @@ int nova_vmm_user_frame_query(const struct nova_vmm_user_frame *frame,
     return 1;
 }
 
+int nova_vmm_address_space_map_frame(
+    const struct nova_vmm_address_space *space, uint64_t virtual_address,
+    const struct nova_vmm_user_frame *frame, uint64_t flags) {
+    if (!user_frame_handle_valid(frame))
+        return 0;
+
+    /* Keep handle validation and the nested map operation atomic on this CPU. */
+    const uint64_t saved_flags = irq_save();
+    if (!user_frame_handle_valid(frame)) {
+        irq_restore(saved_flags);
+        return 0;
+    }
+    const int mapped = nova_vmm_address_space_map(
+        space, virtual_address, frame->physical_address, flags);
+    irq_restore(saved_flags);
+    return mapped;
+}
+
 int nova_vmm_address_space_map(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t physical_address, uint64_t flags) {
