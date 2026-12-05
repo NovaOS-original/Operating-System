@@ -82,6 +82,10 @@ int nova_vmm_address_space_translate(
     uint64_t *physical_address, uint64_t *effective_flags);
 /* Bounded copies only traverse registered managed user frames. The whole
    user range is preflighted before any bytes are copied. */
+/* Validate an entire managed user range without consuming or changing data. */
+int nova_vmm_address_space_validate_user_range(
+    const struct nova_vmm_address_space *space, uint64_t user_address,
+    size_t length, int require_write);
 int nova_vmm_address_space_copy_from_user(
     const struct nova_vmm_address_space *space, void *destination,
     uint64_t user_source, size_t length);

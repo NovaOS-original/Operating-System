@@ -8,9 +8,13 @@
 #define NOVA_SYSCALL_VECTOR 0x80u
 #define NOVA_SYSCALL_EXIT   1u
 #define NOVA_SYSCALL_WRITE  2u
+/* READ is non-blocking: it returns queued keyboard bytes or zero. */
+#define NOVA_SYSCALL_READ   3u
 
 /* The first write implementation exposes only the serial-backed stdout sink. */
+#define NOVA_SYSCALL_FD_STDIN  0u
 #define NOVA_SYSCALL_FD_STDOUT 1u
+#define NOVA_SYSCALL_READ_MAX  255u
 #define NOVA_SYSCALL_WRITE_MAX 255u
 
 /* Error numbers are returned as negative values in RAX. */
