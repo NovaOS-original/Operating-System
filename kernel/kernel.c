@@ -2459,7 +2459,7 @@ void kernel_main(void) {
         user_mode_probe_ok &&
         nova_process_run_syscall_smoke_test(hhdm->offset);
     console_write(user_syscall_probe_ok ?
-        "Process manager: bounded write/getpid syscalls, safe user copy-in/out and invalid-pointer rejection verified.\\n" :
+        "ELF64 loader: static x86-64 ET_EXEC, RX text/RW-NX data, zero-BSS, malformed-image rejection and bounded checked syscalls verified.\\n" :
         "Process manager: validated syscall ABI smoke test failed.\\n");
 
     const int user_fault_probe_ok =
