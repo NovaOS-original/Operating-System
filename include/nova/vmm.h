@@ -1,6 +1,7 @@
 #ifndef NOVA_VMM_H
 #define NOVA_VMM_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "nova/vmm_guard_policy.h"
 
@@ -19,6 +20,7 @@
 #define NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS 256u
 #define NOVA_VMM_USER_FRAME_CAPACITY 2048u
 #define NOVA_VMM_USER_REGION_CAPACITY 32u
+#define NOVA_VMM_MAX_USER_COPY_BYTES (NOVA_VMM_ADDRESS_SPACE_MAX_USER_MAPPINGS * 4096u)
 
 struct nova_vmm_address_space {
     uint64_t root_physical;
@@ -78,6 +80,14 @@ int nova_vmm_address_space_create(struct nova_vmm_address_space *space);
 int nova_vmm_address_space_translate(
     const struct nova_vmm_address_space *space, uint64_t virtual_address,
     uint64_t *physical_address, uint64_t *effective_flags);
+/* Bounded copies only traverse registered managed user frames. The whole
+   user range is preflighted before any bytes are copied. */
+int nova_vmm_address_space_copy_from_user(
+    const struct nova_vmm_address_space *space, void *destination,
+    uint64_t user_source, size_t length);
+int nova_vmm_address_space_copy_to_user(
+    const struct nova_vmm_address_space *space, uint64_t user_destination,
+    const void *source, size_t length);
 /* Allocate a zeroed, reference-counted PMM frame; pass a zero-initialized handle. */
 int nova_vmm_user_frame_alloc(struct nova_vmm_user_frame *frame);
 /* Request frame release; actual PMM free is deferred until its last mapping leaves. */
