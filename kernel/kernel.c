@@ -710,117 +710,192 @@ static int verify_vmm_address_space_user_mapping(
     if (space == NULL || hhdm_offset == 0u)
         return 0;
 
-    void *frame = nova_pmm_alloc_page();
-    if (frame == NULL)
+    struct nova_vmm_user_frame frame = {0};
+    struct nova_vmm_user_frame recycled = {0};
+    struct nova_vmm_address_space second_space = {0};
+    int first_mapping = 0;
+    int alias_mapping = 0;
+    int second_mapping = 0;
+    int checks_ok = nova_vmm_user_frame_alloc(&frame);
+    if (!checks_ok)
         return 0;
 
-    const uint64_t frame_virtual = (uint64_t)(uintptr_t)frame;
-    if (frame_virtual < hhdm_offset) {
-        (void)nova_pmm_free_page(frame);
-        return 0;
-    }
-    const uint64_t frame_physical = frame_virtual - hhdm_offset;
-    if (frame_physical == 0u || (frame_physical & 0xfffu) != 0u) {
-        (void)nova_pmm_free_page(frame);
-        return 0;
-    }
-
-    const uint64_t user_virtual = NOVA_VMM_USER_BASE;
+    const uint64_t frame_physical = frame.physical_address;
+    const uint64_t first_virtual = NOVA_VMM_USER_BASE;
+    const uint64_t alias_virtual = NOVA_VMM_USER_BASE + NOVA_PAGE_SIZE;
     const uint64_t before_value = 0x4e4f564155534552ull;
     const uint64_t after_value = 0x4e4f56414d415050ull;
-    volatile uint64_t *frame_words = (volatile uint64_t *)frame;
+    volatile uint64_t *frame_words = (volatile uint64_t *)(uintptr_t)
+        (hhdm_offset + frame_physical);
     frame_words[0] = before_value;
 
-    const int mapped = nova_vmm_address_space_map(
-        space, user_virtual, frame_physical, NOVA_VMM_USER | NOVA_VMM_WRITE);
-    uint64_t translated_physical = 0u, translated_flags = 0u;
-    const int translated = mapped &&
-        nova_vmm_address_space_translate(space, user_virtual,
-                                         &translated_physical,
-                                         &translated_flags);
-    int checks_ok = mapped && translated &&
-        translated_physical == frame_physical &&
-        (translated_flags & (NOVA_VMM_USER | NOVA_VMM_WRITE)) ==
-            (NOVA_VMM_USER | NOVA_VMM_WRITE) &&
-        (translated_flags & NOVA_VMM_EXECUTE) == 0u;
+    checks_ok = nova_vmm_address_space_create(&second_space);
+    if (!checks_ok)
+        goto cleanup;
+
+    first_mapping = nova_vmm_address_space_map(
+        space, first_virtual, frame_physical,
+        NOVA_VMM_USER | NOVA_VMM_WRITE);
+    alias_mapping = first_mapping && nova_vmm_address_space_map(
+        space, alias_virtual, frame_physical,
+        NOVA_VMM_USER | NOVA_VMM_WRITE);
+    second_mapping = alias_mapping && nova_vmm_address_space_map(
+        &second_space, first_virtual, frame_physical,
+        NOVA_VMM_USER | NOVA_VMM_WRITE);
+
+    checks_ok = first_mapping && alias_mapping && second_mapping;
+    uint32_t references = 0u;
+    uint8_t release_pending = 0u;
+    checks_ok = checks_ok && nova_vmm_user_frame_query(
+        &frame, &references, &release_pending) &&
+        references == 3u && release_pending == 0u;
+
+    /* Release is deferred until all aliases in all address spaces are unmapped. */
+    checks_ok = checks_ok && nova_vmm_user_frame_release(&frame) &&
+        nova_vmm_user_frame_query(&frame, &references, &release_pending) &&
+        references == 3u && release_pending == 1u;
+
     uint64_t kernel_physical = 0u;
     checks_ok = checks_ok &&
-        !nova_vmm_translate(user_virtual, &kernel_physical, NULL) &&
+        !nova_vmm_translate(first_virtual, &kernel_physical, NULL) &&
         !nova_vmm_address_space_map(
-            space, user_virtual, frame_physical,
+            &second_space, alias_virtual, frame_physical,
             NOVA_VMM_USER | NOVA_VMM_WRITE) &&
         !nova_vmm_address_space_map(
-            space, NOVA_VMM_USER_LIMIT, frame_physical, NOVA_VMM_USER) &&
+            &second_space, NOVA_VMM_USER_LIMIT, frame_physical, NOVA_VMM_USER) &&
         !nova_vmm_address_space_protect(
-            space, user_virtual, NOVA_VMM_USER | NOVA_VMM_WRITE |
-                                 NOVA_VMM_EXECUTE);
+            space, alias_virtual, NOVA_VMM_USER | NOVA_VMM_WRITE |
+                                  NOVA_VMM_EXECUTE);
 
-    int unmapped = 0;
-    if (mapped) {
-        const int activated = nova_vmm_address_space_activate(space);
-        if (!activated) {
-            checks_ok = 0;
-        } else {
-            uint64_t active_physical = 0u, active_flags = 0u;
-            const int active_translation =
-                nova_vmm_translate(user_virtual, &active_physical, &active_flags);
-            checks_ok = checks_ok && active_translation &&
-                active_physical == frame_physical &&
-                (active_flags & NOVA_VMM_USER) != 0u;
+    if (checks_ok && nova_vmm_address_space_activate(space)) {
+        volatile uint64_t *first_words =
+            (volatile uint64_t *)(uintptr_t)first_virtual;
+        volatile uint64_t *alias_words =
+            (volatile uint64_t *)(uintptr_t)alias_virtual;
+        checks_ok = first_words[0] == before_value &&
+                    alias_words[0] == before_value;
+        first_words[0] = after_value;
+        checks_ok = checks_ok && alias_words[0] == after_value &&
+                    frame_words[0] == after_value;
 
-            if (active_translation) {
-                volatile uint64_t *user_words =
-                    (volatile uint64_t *)(uintptr_t)user_virtual;
-                checks_ok = checks_ok && user_words[0] == before_value;
-                user_words[0] = after_value;
-                checks_ok = checks_ok && frame_words[0] == after_value;
-            }
+        const int protected_page = nova_vmm_address_space_protect(
+            space, alias_virtual, NOVA_VMM_USER);
+        uint64_t protected_physical = 0u, protected_flags = 0u;
+        const int protection_readback = protected_page &&
+            nova_vmm_address_space_translate(space, alias_virtual,
+                                             &protected_physical,
+                                             &protected_flags);
+        checks_ok = checks_ok && protection_readback &&
+            protected_physical == frame_physical &&
+            (protected_flags & NOVA_VMM_USER) != 0u &&
+            (protected_flags & (NOVA_VMM_WRITE | NOVA_VMM_EXECUTE)) == 0u;
 
-            const int protected_page = nova_vmm_address_space_protect(
-                space, user_virtual, NOVA_VMM_USER);
-            uint64_t protected_physical = 0u, protected_flags = 0u;
-            const int protection_readback = protected_page &&
-                nova_vmm_address_space_translate(space, user_virtual,
-                                                 &protected_physical,
-                                                 &protected_flags);
-            checks_ok = checks_ok && protection_readback &&
-                protected_physical == frame_physical &&
-                (protected_flags & NOVA_VMM_USER) != 0u &&
-                (protected_flags & (NOVA_VMM_WRITE | NOVA_VMM_EXECUTE)) == 0u;
-
-            uint64_t removed_physical = 0u;
-            if (nova_vmm_address_space_unmap(space, user_virtual,
-                                             &removed_physical)) {
-                unmapped = 1;
-                checks_ok = checks_ok && removed_physical == frame_physical &&
-                    !nova_vmm_translate(user_virtual, &kernel_physical, NULL);
-            } else {
-                checks_ok = 0;
-            }
-        }
-    }
-
-    /* Restore the kernel root before cleanup, even after a failed assertion. */
-    if (!nova_vmm_address_space_activate_kernel())
-        stop_machine();
-    if (mapped && !unmapped) {
         uint64_t removed_physical = 0u;
-        if (nova_vmm_address_space_unmap(space, user_virtual,
+        if (nova_vmm_address_space_unmap(space, alias_virtual,
                                          &removed_physical)) {
-            unmapped = 1;
+            alias_mapping = 0;
+            checks_ok = checks_ok && removed_physical == frame_physical &&
+                nova_vmm_user_frame_query(
+                    &frame, &references, &release_pending) &&
+                references == 2u && release_pending == 1u;
+        } else {
             checks_ok = 0;
-            if (removed_physical != frame_physical)
-                checks_ok = 0;
         }
-    }
-
-    if (!mapped || unmapped) {
-        if (!nova_pmm_free_page(frame))
-            checks_ok = 0;
     } else {
-        /* Never free a frame while any address-space page table may reference it. */
         checks_ok = 0;
     }
+
+    if (checks_ok && nova_vmm_address_space_activate(&second_space)) {
+        volatile uint64_t *second_words =
+            (volatile uint64_t *)(uintptr_t)first_virtual;
+        checks_ok = second_words[0] == after_value;
+        uint64_t removed_physical = 0u;
+        if (nova_vmm_address_space_unmap(&second_space, first_virtual,
+                                         &removed_physical)) {
+            second_mapping = 0;
+            checks_ok = checks_ok && removed_physical == frame_physical &&
+                nova_vmm_user_frame_query(
+                    &frame, &references, &release_pending) &&
+                references == 1u && release_pending == 1u;
+        } else {
+            checks_ok = 0;
+        }
+    } else {
+        checks_ok = 0;
+    }
+
+    if (checks_ok && nova_vmm_address_space_activate(space)) {
+        uint64_t removed_physical = 0u;
+        if (nova_vmm_address_space_unmap(space, first_virtual,
+                                         &removed_physical)) {
+            first_mapping = 0;
+            checks_ok = checks_ok && removed_physical == frame_physical &&
+                !nova_vmm_user_frame_query(
+                    &frame, &references, &release_pending);
+        } else {
+            checks_ok = 0;
+        }
+    } else {
+        checks_ok = 0;
+    }
+
+cleanup:
+    /* Restore the kernel root before releasing any page-table or data frame. */
+    if (!nova_vmm_address_space_activate_kernel())
+        stop_machine();
+
+    if (alias_mapping) {
+        uint64_t removed = 0u;
+        if (nova_vmm_address_space_unmap(space, alias_virtual, &removed)) {
+            alias_mapping = 0;
+            if (removed != frame_physical) checks_ok = 0;
+        } else {
+            stop_machine();
+        }
+    }
+    if (second_mapping) {
+        uint64_t removed = 0u;
+        if (nova_vmm_address_space_unmap(&second_space, first_virtual, &removed)) {
+            second_mapping = 0;
+            if (removed != frame_physical) checks_ok = 0;
+        } else {
+            stop_machine();
+        }
+    }
+    if (first_mapping) {
+        uint64_t removed = 0u;
+        if (nova_vmm_address_space_unmap(space, first_virtual, &removed)) {
+            first_mapping = 0;
+            if (removed != frame_physical) checks_ok = 0;
+        } else {
+            stop_machine();
+        }
+    }
+
+    if (frame.ready) {
+        uint32_t remaining = 0u;
+        uint8_t pending = 0u;
+        if (nova_vmm_user_frame_query(&frame, &remaining, &pending)) {
+            if (remaining != 0u) {
+                checks_ok = 0;
+            } else if (!nova_vmm_user_frame_release(&frame)) {
+                checks_ok = 0;
+            }
+        }
+    }
+
+    if (second_space.ready &&
+        !nova_vmm_address_space_destroy(&second_space))
+        stop_machine();
+
+    /* Slot reuse must not make an old generation-checked handle valid again. */
+    checks_ok = checks_ok && nova_vmm_user_frame_alloc(&recycled) &&
+        recycled.slot == frame.slot &&
+        recycled.generation != frame.generation &&
+        !nova_vmm_user_frame_query(&frame, &references, &release_pending) &&
+        !nova_vmm_user_frame_release(&frame) &&
+        nova_vmm_user_frame_release(&recycled) && !recycled.ready;
+
     return checks_ok;
 }
 
@@ -850,6 +925,10 @@ static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
     console_write(user_mapping_probe_ok ?
         "Virtual-memory manager: isolated per-space user map/protect/unmap and caller-owned frame contract verified.\n" :
         "Virtual-memory manager: per-space user mapping verification failed.\n");
+
+    console_write(user_mapping_probe_ok ?
+        "User frames: generation-checked allocation, cross-address-space references and deferred release verified.\\n" :
+        "User frames: managed allocation/reference verification failed.\\n");
 
     uint64_t clone_physical = 0, clone_flags = 0;
     uint64_t ignored = 0;
