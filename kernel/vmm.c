@@ -622,8 +622,10 @@ static int user_copy_page_valid(
     if (physical_page > UINT64_MAX - hhdm_offset)
         return 0;
     const uint64_t hhdm_page = hhdm_offset + physical_page;
+    if (hhdm_page > UINT64_MAX - (X86_PAGE_SIZE - 1u))
+        return 0;
     return nova_vmm_is_canonical(hhdm_page) &&
-           hhdm_page <= UINT64_MAX - (X86_PAGE_SIZE - 1u);
+           nova_vmm_is_canonical(hhdm_page + X86_PAGE_SIZE - 1u);
 }
 
 static int user_copy_range_preflight(
