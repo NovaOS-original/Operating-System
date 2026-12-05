@@ -16,7 +16,7 @@ static volatile uint8_t user_context_active;
 static struct nova_vmm_address_space active_user_space;
 
 static const char user_write_message[] =
-    "NOVA USER WRITE SYSCALL VERIFIED\\n";
+    "NOVA USER WRITE SYSCALL VERIFIED\n";
 
 static size_t build_user_write_payload(uint8_t *output, size_t capacity) {
     static const uint8_t prefix[] = {
