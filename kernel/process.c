@@ -4,14 +4,58 @@
 #include "nova/interrupts.h"
 #include "nova/gdt.h"
 #include "nova/vmm.h"
+#include "nova/serial.h"
+#include "nova/syscall.h"
 
 #define NOVA_PAGE_SIZE 4096u
 #define NOVA_USER_TEST_CODE_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02000000))
 #define NOVA_USER_TEST_STACK_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02002000))
-#define NOVA_USER_TEST_EXIT_SYSCALL 1u
 #define NOVA_USER_TEST_EXIT_STATUS 42u
 
 static volatile uint8_t user_context_active;
+static struct nova_vmm_address_space active_user_space;
+
+static const char user_write_message[] =
+    "NOVA USER WRITE SYSCALL VERIFIED\n";
+
+static size_t build_user_write_payload(uint8_t *output, size_t capacity) {
+    static const uint8_t prefix[] = {
+        0xb8u, 0x02u, 0x00u, 0x00u, 0x00u, /* mov eax, WRITE */
+        0xbfu, 0x01u, 0x00u, 0x00u, 0x00u, /* mov edi, stdout */
+        0x48u, 0xbeu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, /* mov rsi, message */
+        0xbau, 0u, 0u, 0u, 0u,             /* mov edx, length */
+        0xcdu, 0x80u,                       /* int 0x80 */
+        0x48u, 0x3du, 0u, 0u, 0u, 0u,       /* cmp rax, length */
+        0x74u, 0x02u,                       /* je exit */
+        0x0fu, 0x0bu,                       /* ud2 on write failure */
+        0xb8u, 0x01u, 0x00u, 0x00u, 0x00u, /* mov eax, EXIT */
+        0xbfu, 0x2au, 0x00u, 0x00u, 0x00u, /* mov edi, 42 */
+        0xcdu, 0x80u,
+        0x0fu, 0x0bu
+    };
+    const size_t message_length = sizeof(user_write_message) - 1u;
+    if (output == NULL || message_length == 0u ||
+        message_length > NOVA_SYSCALL_WRITE_MAX ||
+        capacity < sizeof(prefix) + message_length)
+        return 0u;
+
+    for (size_t i = 0; i < sizeof(prefix); ++i)
+        output[i] = prefix[i];
+
+    const uint64_t message_address =
+        NOVA_USER_TEST_CODE_BASE + sizeof(prefix);
+    for (size_t i = 0; i < sizeof(message_address); ++i)
+        output[12u + i] = (uint8_t)(message_address >> (i * 8u));
+    for (size_t i = 0; i < sizeof(uint32_t); ++i) {
+        const uint8_t byte = (uint8_t)(message_length >> (i * 8u));
+        output[21u + i] = byte;
+        output[29u + i] = byte;
+    }
+    for (size_t i = 0; i < message_length; ++i)
+        output[sizeof(prefix) + i] = (uint8_t)user_write_message[i];
+
+    return sizeof(prefix) + message_length;
+}
 
 /* mov eax,1; mov edi,42; int 0x80; expected scalar exit status 42. */
 static const uint8_t user_test_syscall_code[] = {
@@ -32,15 +76,45 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
     if (frame == NULL)
         for (;;) __asm__ volatile ("cli; hlt");
 
-    if (user_context_active &&
-        (frame->cs & 3u) == 3u &&
-        frame->rax == NOVA_USER_TEST_EXIT_SYSCALL) {
+    if (!user_context_active || (frame->cs & 3u) != 3u) {
+        frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS);
+        return;
+    }
+
+    if (frame->rax == NOVA_SYSCALL_EXIT) {
         /* Exit accepts a scalar status only; no user pointer is dereferenced. */
         nova_user_context_exit(frame->rdi);
     }
 
-    /* Unknown or kernel-origin calls do not dereference any supplied pointer. */
-    frame->rax = UINT64_MAX;
+    if (frame->rax == NOVA_SYSCALL_WRITE) {
+        if (frame->rdi != NOVA_SYSCALL_FD_STDOUT) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EBADF);
+            return;
+        }
+        if (frame->rdx > NOVA_SYSCALL_WRITE_MAX) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EINVAL);
+            return;
+        }
+        if (frame->rdx == 0u) {
+            frame->rax = 0u;
+            return;
+        }
+
+        uint8_t kernel_buffer[NOVA_SYSCALL_WRITE_MAX + 1u];
+        if (!active_user_space.ready ||
+            !nova_vmm_address_space_copy_from_user(
+                &active_user_space, kernel_buffer, frame->rsi,
+                (size_t)frame->rdx)) {
+            frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT);
+            return;
+        }
+        kernel_buffer[frame->rdx] = 0u;
+        nova_serial_write((const char *)kernel_buffer);
+        frame->rax = frame->rdx;
+        return;
+    }
+
+    frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS);
 }
 
 int nova_process_handle_user_exception(
@@ -173,6 +247,7 @@ static int run_user_payload(uint64_t hhdm_offset,
     if (!nova_vmm_address_space_activate(&space))
         goto cleanup;
     address_space_active = 1;
+    active_user_space = space;
     user_context_active = 1u;
 
     const uint64_t user_stack =
@@ -180,6 +255,7 @@ static int run_user_payload(uint64_t hhdm_offset,
     code_status = nova_user_context_enter(
         NOVA_USER_TEST_CODE_BASE, user_stack);
     user_context_active = 0u;
+    active_user_space = (struct nova_vmm_address_space){0};
 
     if (!nova_vmm_address_space_activate_kernel())
         goto cleanup;
@@ -192,6 +268,7 @@ static int run_user_payload(uint64_t hhdm_offset,
 
 cleanup:
     user_context_active = 0u;
+    active_user_space = (struct nova_vmm_address_space){0};
     if (address_space_active &&
         !nova_vmm_address_space_activate_kernel())
         for (;;) __asm__ volatile ("cli; hlt");
@@ -209,8 +286,16 @@ cleanup:
 }
 
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
+    uint8_t write_payload[128] = {0};
+    const size_t write_payload_size =
+        build_user_write_payload(write_payload, sizeof(write_payload));
+    if (write_payload_size == 0u)
+        return 0;
+
     return run_user_payload(hhdm_offset, user_test_syscall_code,
                             sizeof(user_test_syscall_code),
+                            NOVA_USER_TEST_EXIT_STATUS) &&
+           run_user_payload(hhdm_offset, write_payload, write_payload_size,
                             NOVA_USER_TEST_EXIT_STATUS) &&
            run_user_payload(hhdm_offset, user_test_fault_code,
                             sizeof(user_test_fault_code),
