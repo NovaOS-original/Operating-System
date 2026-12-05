@@ -17,7 +17,7 @@ struct nova_elf64_loaded_image {
 /* Load a static x86-64 ET_EXEC image into a caller-created address space.
    Only validated PT_LOAD segments are mapped; W+X and dynamic images reject. */
 int nova_elf64_load_user_image(
-    const struct nova_vmm_address_space *space,
+    struct nova_vmm_address_space *space,
     const uint8_t *image, size_t image_size, uint64_t hhdm_offset,
     struct nova_elf64_loaded_image *loaded);
 
