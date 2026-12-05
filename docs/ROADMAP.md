@@ -77,7 +77,8 @@
 
 ## M5 — Userspace and execution
 - [x] Minimal single-task ring-3 transition with separate RX user code/RW-NX user stack, scalar exit-only DPL3 int 0x80 syscall and containment of a deliberate user-mode #UD; QEMU BIOS/UEFI validates exit status 42, fault exit and kernel return
-- [ ] General syscall ABI, validated user-copy routines, user-mode fault isolation, process lifecycle and scheduling
+- [x] Bounded copy-from/to-user helpers preflight every page, require registered managed frames and writable permissions for writes; QEMU verifies a cross-page copy and rejects RX destinations, unmapped pages, over-limit lengths and aperture overflow
+- [ ] General syscall ABI, broader user-fault isolation, process lifecycle and scheduling
 - [ ] Scheduler, process isolation and capabilities
 - [ ] ELF64 loader, dynamic linking and init process
 - [ ] Persistent shell and terminal applications
