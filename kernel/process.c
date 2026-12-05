@@ -6,6 +6,7 @@
 #include "nova/vmm.h"
 #include "nova/serial.h"
 #include "nova/syscall.h"
+#include "nova/process_policy.h"
 
 #define NOVA_PAGE_SIZE 4096u
 #define NOVA_USER_TEST_CODE_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02000000))
@@ -14,8 +15,21 @@
 
 static volatile uint8_t user_context_active;
 static struct nova_vmm_address_space active_user_space;
+static struct nova_process_policy_slot
+    process_policy_slots[NOVA_PROCESS_POLICY_CAPACITY];
+static uint64_t next_process_generation = 1u;
+static struct nova_process_policy_handle active_process_handle;
 static volatile uint64_t user_last_fault_address;
 static volatile uint64_t user_last_fault_error_code;
+
+static int active_process_is_running(void) {
+    enum nova_process_policy_state state = NOVA_PROCESS_FREE;
+    return active_process_handle.ready &&
+           nova_process_policy_query(
+               process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+               &active_process_handle, &state) &&
+           state == NOVA_PROCESS_RUNNING;
+}
 
 static const char user_write_message[] =
     "NOVA USER WRITE SYSCALL VERIFIED\n";
@@ -109,7 +123,8 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
     if (frame == NULL)
         for (;;) __asm__ volatile ("cli; hlt");
 
-    if (!user_context_active || (frame->cs & 3u) != 3u) {
+    if (!user_context_active || !active_process_is_running() ||
+        (frame->cs & 3u) != 3u) {
         frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS);
         return;
     }
@@ -152,8 +167,8 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
 
 int nova_process_handle_user_exception(
     const struct nova_interrupt_frame *frame) {
-    if (!user_context_active || frame == NULL ||
-        (frame->cs & 3u) != 3u)
+    if (!user_context_active || !active_process_is_running() ||
+        frame == NULL || (frame->cs & 3u) != 3u)
         return 0;
 
     if (frame->vector == 6u) {
@@ -182,7 +197,9 @@ static int run_user_payload(uint64_t hhdm_offset,
                             const uint8_t *payload, size_t payload_size,
                             uint64_t expected_status,
                             uint64_t expected_fault_address,
-                            uint64_t expected_fault_error_code) {
+                            uint64_t expected_fault_error_code,
+                            enum nova_process_policy_state expected_terminal_state) {
+    struct nova_process_policy_handle task = {0};
     struct nova_vmm_address_space space = {0};
     struct nova_vmm_user_region code_region = {0};
     struct nova_vmm_user_region stack_region = {0};
@@ -203,10 +220,17 @@ static int run_user_payload(uint64_t hhdm_offset,
     };
     uint8_t tail_after_rejected_copy[sizeof(tail_seed)] = {0};
     int address_space_active = 0;
+    int task_terminal = 0;
     int passed = 0;
 
     if (hhdm_offset == 0u || payload == NULL || payload_size == 0u ||
-        payload_size > NOVA_PAGE_SIZE || user_context_active)
+        payload_size > NOVA_PAGE_SIZE || user_context_active ||
+        (expected_terminal_state != NOVA_PROCESS_EXITED &&
+         expected_terminal_state != NOVA_PROCESS_FAULTED))
+        return 0;
+    if (!nova_process_policy_create(
+            process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+            &next_process_generation, &task))
         return 0;
     if (!nova_vmm_address_space_create(&space))
         goto cleanup;
@@ -296,10 +320,19 @@ static int run_user_payload(uint64_t hhdm_offset,
     for (size_t i = 0; i < payload_size; ++i)
         destination[i] = payload[i];
 
-    if (!nova_vmm_address_space_activate(&space))
+    if (!nova_process_policy_transition(
+            process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+            &task, NOVA_PROCESS_READY) ||
+        !nova_vmm_address_space_activate(&space))
         goto cleanup;
     address_space_active = 1;
+    if (!nova_process_policy_transition(
+            process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+            &task, NOVA_PROCESS_RUNNING))
+        goto cleanup;
+
     active_user_space = space;
+    active_process_handle = task;
     user_last_fault_address = 0u;
     user_last_fault_error_code = 0u;
     user_context_active = 1u;
@@ -310,6 +343,7 @@ static int run_user_payload(uint64_t hhdm_offset,
         NOVA_USER_TEST_CODE_BASE, user_stack);
     user_context_active = 0u;
     active_user_space = (struct nova_vmm_address_space){0};
+    active_process_handle = (struct nova_process_policy_handle){0};
 
     if (!nova_vmm_address_space_activate_kernel())
         goto cleanup;
@@ -317,17 +351,46 @@ static int run_user_payload(uint64_t hhdm_offset,
 
     if (code_status != expected_status ||
         user_last_fault_address != expected_fault_address ||
-        user_last_fault_error_code != expected_fault_error_code)
+        user_last_fault_error_code != expected_fault_error_code ||
+        !nova_process_policy_transition(
+            process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+            &task, expected_terminal_state))
         goto cleanup;
 
+    enum nova_process_policy_state terminal_state = NOVA_PROCESS_FREE;
+    if (!nova_process_policy_query(
+            process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+            &task, &terminal_state) ||
+        terminal_state != expected_terminal_state)
+        goto cleanup;
+
+    task_terminal = 1;
     passed = 1;
 
 cleanup:
     user_context_active = 0u;
     active_user_space = (struct nova_vmm_address_space){0};
+    active_process_handle = (struct nova_process_policy_handle){0};
     if (address_space_active &&
         !nova_vmm_address_space_activate_kernel())
         for (;;) __asm__ volatile ("cli; hlt");
+
+    if (task.ready && !task_terminal) {
+        enum nova_process_policy_state state = NOVA_PROCESS_FREE;
+        if (!nova_process_policy_query(
+                process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+                &task, &state))
+            for (;;) __asm__ volatile ("cli; hlt");
+        if (state == NOVA_PROCESS_CREATED ||
+            state == NOVA_PROCESS_READY ||
+            state == NOVA_PROCESS_RUNNING) {
+            if (!nova_process_policy_transition(
+                    process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY,
+                    &task, NOVA_PROCESS_FAULTED))
+                for (;;) __asm__ volatile ("cli; hlt");
+        }
+        task_terminal = 1;
+    }
 
     if (code_region.ready &&
         !nova_vmm_address_space_free_region(&space, &code_region))
@@ -336,6 +399,11 @@ cleanup:
         !nova_vmm_address_space_free_region(&space, &stack_region))
         for (;;) __asm__ volatile ("cli; hlt");
     if (space.ready && !nova_vmm_address_space_destroy(&space))
+        for (;;) __asm__ volatile ("cli; hlt");
+
+    if (task.ready &&
+        !nova_process_policy_release(
+            process_policy_slots, NOVA_PROCESS_POLICY_CAPACITY, &task))
         for (;;) __asm__ volatile ("cli; hlt");
 
     return passed;
@@ -350,18 +418,20 @@ int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
 
     return run_user_payload(hhdm_offset, user_test_syscall_code,
                             sizeof(user_test_syscall_code),
-                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u) &&
+                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u, NOVA_PROCESS_EXITED) &&
            run_user_payload(hhdm_offset, write_payload, write_payload_size,
                             NOVA_USER_TEST_EXIT_STATUS, 0u, 0u) &&
            run_user_payload(hhdm_offset, user_test_fault_code,
                             sizeof(user_test_fault_code),
-                            NOVA_USER_TEST_FAULT_STATUS, 0u, 0u) &&
+                            NOVA_USER_TEST_FAULT_STATUS, 0u, 0u, NOVA_PROCESS_FAULTED) &&
            run_user_payload(hhdm_offset, user_test_pagefault_code,
                             sizeof(user_test_pagefault_code),
                             NOVA_USER_TEST_PAGEFAULT_STATUS,
-                            NOVA_USER_TEST_UNMAPPED_ADDRESS, 0x04u) &&
+                            NOVA_USER_TEST_UNMAPPED_ADDRESS, 0x04u,
+                            NOVA_PROCESS_FAULTED) &&
            run_user_payload(hhdm_offset, user_test_protection_fault_code,
                             sizeof(user_test_protection_fault_code),
                             NOVA_USER_TEST_PAGEFAULT_STATUS,
-                            NOVA_USER_TEST_CODE_BASE, 0x07u);
+                            NOVA_USER_TEST_CODE_BASE, 0x07u,
+                            NOVA_PROCESS_FAULTED);
 }
