@@ -720,7 +720,13 @@ static int verify_vmm_address_space_user_mapping(
     if (!checks_ok)
         return 0;
 
+    const struct nova_vmm_user_frame stale_frame = frame;
     const uint64_t frame_physical = frame.physical_address;
+    if (frame_physical > UINT64_MAX - hhdm_offset ||
+        !nova_vmm_is_canonical(hhdm_offset + frame_physical)) {
+        (void)nova_vmm_user_frame_release(&frame);
+        return 0;
+    }
     const uint64_t first_virtual = NOVA_VMM_USER_BASE;
     const uint64_t alias_virtual = NOVA_VMM_USER_BASE + NOVA_PAGE_SIZE;
     const uint64_t before_value = 0x4e4f564155534552ull;
@@ -890,10 +896,10 @@ cleanup:
 
     /* Slot reuse must not make an old generation-checked handle valid again. */
     checks_ok = checks_ok && nova_vmm_user_frame_alloc(&recycled) &&
-        recycled.slot == frame.slot &&
-        recycled.generation != frame.generation &&
-        !nova_vmm_user_frame_query(&frame, &references, &release_pending) &&
-        !nova_vmm_user_frame_release(&frame) &&
+        recycled.slot == stale_frame.slot &&
+        recycled.generation != stale_frame.generation &&
+        !nova_vmm_user_frame_query(&stale_frame, &references, &release_pending) &&
+        !nova_vmm_user_frame_release((struct nova_vmm_user_frame *)&stale_frame) &&
         nova_vmm_user_frame_release(&recycled) && !recycled.ready;
 
     return checks_ok;
