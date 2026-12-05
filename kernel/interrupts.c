@@ -5,6 +5,7 @@
 #include "nova/serial.h"
 #include "nova/lapic.h"
 #include "nova/keyboard.h"
+#include "nova/process.h"
 
 #define IDT_ENTRIES 256u
 #define PIT_INPUT_HZ 1193182u
@@ -25,22 +26,13 @@ struct __attribute__((packed)) idt_pointer {
     uint64_t base;
 };
 
-struct interrupt_frame {
-    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
-    uint64_t rsi, rdi, rbp, rdx, rcx, rbx, rax;
-    uint64_t vector;
-    uint64_t error_code;
-    uint64_t rip;
-    uint64_t cs;
-    uint64_t rflags;
-};
-
 static struct idt_entry idt[IDT_ENTRIES] __attribute__((aligned(16)));
 static volatile uint64_t timer_ticks;
 static volatile uint64_t apic_timer_tick_count;
 extern void *nova_isr_stub_table[48];
 extern void isr64(void);
 extern void isr65(void);
+extern void isr128(void);
 extern void isr255(void);
 
 static inline void outb(uint16_t port, uint8_t value) {
@@ -55,12 +47,12 @@ static inline uint8_t inb(uint16_t port) {
 
 static void io_wait(void) { outb(0x80, 0); }
 
-static void set_gate(uint8_t vector, uintptr_t handler, uint16_t selector, uint8_t ist) {
+static void set_gate(uint8_t vector, uintptr_t handler, uint16_t selector, uint8_t ist, uint8_t attributes) {
     struct idt_entry *entry = &idt[vector];
     entry->offset_low = (uint16_t)(handler & 0xffffu);
     entry->selector = selector;
     entry->ist = (uint8_t)(ist & 0x07u);
-    entry->attributes = 0x8eu; /* present, ring 0, 64-bit interrupt gate */
+    entry->attributes = attributes;
     entry->offset_middle = (uint16_t)((handler >> 16) & 0xffffu);
     entry->offset_high = (uint32_t)((handler >> 32) & 0xffffffffu);
     entry->reserved = 0;
@@ -141,13 +133,18 @@ static void fatal_exception(const struct interrupt_frame *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
-void nova_interrupt_dispatch(struct interrupt_frame *frame) {
+void nova_interrupt_dispatch(struct nova_interrupt_frame *frame) {
     if (frame == NULL) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
     /* APIC spurious vector: do not send an EOI. */
     if (frame->vector == 255u) return;
+
+    if (frame->vector == 128u) {
+        nova_process_handle_syscall(frame);
+        return;
+    }
 
     if (frame->vector == 65u) {
         nova_keyboard_irq_handler();
@@ -211,15 +208,16 @@ void nova_interrupt_init(void) {
     const uint16_t code_selector = 0x08u;
     for (uint32_t vector = 0; vector < IDT_ENTRIES; ++vector) {
         const uint8_t ist = nova_gdt_ist_for_vector((uint8_t)vector);
-        set_gate((uint8_t)vector, (uintptr_t)isr255, code_selector, ist);
+        set_gate((uint8_t)vector, (uintptr_t)isr255, code_selector, ist, 0x8eu);
     }
     for (uint32_t vector = 0; vector < 48u; ++vector) {
         const uint8_t ist = nova_gdt_ist_for_vector((uint8_t)vector);
         set_gate((uint8_t)vector, (uintptr_t)nova_isr_stub_table[vector],
-                 code_selector, ist);
+                 code_selector, ist, 0x8eu);
     }
-    set_gate(64u, (uintptr_t)isr64, code_selector, 0u);
-    set_gate(65u, (uintptr_t)isr65, code_selector, 0u);
+    set_gate(64u, (uintptr_t)isr64, code_selector, 0u, 0x8eu);
+    set_gate(65u, (uintptr_t)isr65, code_selector, 0u, 0x8eu);
+    set_gate(128u, (uintptr_t)isr128, code_selector, 0u, 0xeeu);
 
     const struct idt_pointer idtr = {
         .limit = (uint16_t)(sizeof(idt) - 1u),
