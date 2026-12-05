@@ -5,9 +5,9 @@
 
 struct nova_interrupt_frame;
 
-/* Runs a minimal ring-3 task in a fresh isolated address space and expects
-   syscall exit status 42. Returns 1 only after CR3 and every mapping are
-   safely restored/reclaimed. */
+/* Runs sequential ring-3 smoke tasks under a bounded, generation-checked
+   lifecycle table. Returns 1 only after every task is terminalized, CR3 and
+   mappings are restored/reclaimed, and each task record is released. */
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset);
 
 /* Called only from the DPL3 int 0x80 gate. */

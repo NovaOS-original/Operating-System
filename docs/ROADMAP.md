@@ -78,8 +78,9 @@
 ## M5 — Userspace and execution
 - [x] Minimal single-task ring-3 transition with separate RX user code/RW-NX user stack, DPL3 int 0x80 exit and bounded stdout-write syscalls; contain tested user-mode #UD, not-present #PF and write-to-RX protection faults, record/verify CR2 and error codes, return from task and reclaim it on QEMU BIOS/UEFI
 - [x] Bounded copy-from/to-user helpers preflight every page, require registered managed frames and writable permissions for writes; QEMU verifies a cross-page copy and rejects RX destinations, unmapped pages, over-limit lengths and aperture overflow
-- [ ] Broader syscall ABI (filesystem, process, time and device calls), broader user-fault isolation, process lifecycle and scheduling
-- [ ] Scheduler, process isolation and capabilities
+- [x] Bounded 16-slot generation-checked process lifecycle with CREATED/READY/RUNNING/EXITED/FAULTED transitions; every sequential QEMU ring-3 smoke task is tracked, terminalized and released, with host tests for illegal transitions, table exhaustion and stale-handle reuse
+- [ ] Broader syscall ABI (filesystem, process, time and device calls), multi-process scheduling, concurrent process isolation and per-CPU task ownership
+- [ ] Preemptive scheduler, capabilities and SMP-safe context switching
 - [ ] ELF64 loader, dynamic linking and init process
 - [ ] Persistent shell and terminal applications
 
