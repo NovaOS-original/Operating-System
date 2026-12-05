@@ -1194,6 +1194,110 @@ cleanup:
     return passed;
 }
 
+
+static int verify_vmm_kernel_mapping_propagation(
+    const struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
+    const uint64_t virtual_address = 0x0000500000000000ull;
+    void *page = NULL;
+    uint64_t physical_address = 0u;
+    uint64_t translated = 0u;
+    uint64_t effective_flags = 0u;
+    uint64_t removed_physical = 0u;
+    uint32_t failure_stage = 0u;
+    int mapped = 0;
+    int passed = 0;
+
+    if (space == NULL || hhdm_offset == 0u)
+        return 0;
+    page = nova_pmm_alloc_page();
+    if (page == NULL) {
+        failure_stage = 1u;
+        goto cleanup;
+    }
+    const uint64_t page_virtual = (uint64_t)(uintptr_t)page;
+    if (page_virtual < hhdm_offset) {
+        failure_stage = 2u;
+        goto cleanup;
+    }
+    physical_address = page_virtual - hhdm_offset;
+
+    /* The chosen PML4 slot was absent when the address space was cloned. */
+    if (nova_vmm_address_space_translate(
+            space, virtual_address, &translated, NULL) ||
+        !nova_vmm_map(virtual_address, physical_address, NOVA_VMM_WRITE)) {
+        failure_stage = 3u;
+        goto cleanup;
+    }
+    mapped = 1;
+
+    /* New root entries are mirrored into every pre-existing clone. */
+    if (!nova_vmm_translate(virtual_address, &translated, &effective_flags) ||
+        translated != physical_address ||
+        !nova_vmm_address_space_translate(
+            space, virtual_address, &translated, &effective_flags) ||
+        translated != physical_address ||
+        (effective_flags & NOVA_VMM_WRITE) == 0u ||
+        (effective_flags & NOVA_VMM_USER) != 0u) {
+        failure_stage = 4u;
+        goto cleanup;
+    }
+
+    /* The leaf permissions live in shared lower-level tables. */
+    if (!nova_vmm_protect(virtual_address, 0u) ||
+        !nova_vmm_address_space_translate(
+            space, virtual_address, &translated, &effective_flags) ||
+        translated != physical_address ||
+        (effective_flags & NOVA_VMM_WRITE) != 0u ||
+        (effective_flags & NOVA_VMM_EXECUTE) != 0u) {
+        failure_stage = 5u;
+        goto cleanup;
+    }
+    if (!nova_vmm_protect(virtual_address, NOVA_VMM_WRITE) ||
+        !nova_vmm_address_space_translate(
+            space, virtual_address, &translated, &effective_flags) ||
+        (effective_flags & NOVA_VMM_WRITE) == 0u) {
+        failure_stage = 6u;
+        goto cleanup;
+    }
+
+    /* Removing the final kernel mapping clears the clone's copied PML4 entry. */
+    if (!nova_vmm_unmap(virtual_address, &removed_physical) ||
+        removed_physical != physical_address) {
+        failure_stage = 7u;
+        goto cleanup;
+    }
+    mapped = 0;
+    if (nova_vmm_translate(virtual_address, &translated, NULL) ||
+        nova_vmm_address_space_translate(
+            space, virtual_address, &translated, NULL)) {
+        failure_stage = 8u;
+        goto cleanup;
+    }
+
+    if (!nova_pmm_free_page(page)) {
+        failure_stage = 9u;
+        goto cleanup;
+    }
+    page = NULL;
+    passed = 1;
+
+cleanup:
+    if (mapped) {
+        uint64_t cleanup_physical = 0u;
+        if (!nova_vmm_unmap(virtual_address, &cleanup_physical) ||
+            cleanup_physical != physical_address)
+            stop_machine();
+    }
+    if (page != NULL && !nova_pmm_free_page(page))
+        stop_machine();
+    if (failure_stage != 0u) {
+        console_write("Kernel-map propagation probe failed at stage ");
+        print_unsigned(failure_stage);
+        console_write(".\n");
+    }
+    return passed;
+}
+
 static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
     struct nova_vmm_stats original_vmm;
     struct nova_pmm_stats original_pmm;
@@ -1215,7 +1319,14 @@ static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
     if (!nova_vmm_address_space_create(&space))
         return 0;
     const struct nova_vmm_address_space stale_handle = space;
+    const int kernel_map_probe_ok =
+        verify_vmm_kernel_mapping_propagation(&space, hhdm_offset);
+    console_write(kernel_map_probe_ok ?
+        "Virtual-memory manager: new kernel PML4 mappings, shared permission updates and final unmap propagated to live clones.\n" :
+        "Virtual-memory manager: live kernel-map propagation verification failed.\n");
+
     const int user_mapping_probe_ok =
+        kernel_map_probe_ok &&
         verify_vmm_address_space_user_mapping(&space, hhdm_offset);
     console_write(user_mapping_probe_ok ?
         "Virtual-memory manager: isolated per-space user map/protect/unmap and caller-owned frame contract verified.\n" :
