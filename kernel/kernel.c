@@ -707,10 +707,8 @@ static void kernel_runtime_main(void *context) {
 
 static int verify_vmm_address_space_user_mapping(
     const struct nova_vmm_address_space *space, uint64_t hhdm_offset) {
-    if (space == NULL || hhdm_offset == 0u)
-        return 0;
-
     struct nova_vmm_user_frame frame = {0};
+    struct nova_vmm_user_frame stale_frame = {0};
     struct nova_vmm_user_frame recycled = {0};
     struct nova_vmm_address_space second_space = {0};
     int first_mapping = 0;
@@ -718,17 +716,20 @@ static int verify_vmm_address_space_user_mapping(
     int second_mapping = 0;
     uint32_t references = 0u;
     uint8_t release_pending = 0u;
-    int checks_ok = nova_vmm_user_frame_alloc(&frame);
-    if (!checks_ok)
-        return 0;
+    uint32_t failure_stage = 0u;
 
-    struct nova_vmm_user_frame stale_frame = frame;
+    if (space == NULL || hhdm_offset == 0u ||
+        !nova_vmm_user_frame_alloc(&frame))
+        return 0;
+    stale_frame = frame;
+
     const uint64_t frame_physical = frame.physical_address;
     if (frame_physical > UINT64_MAX - hhdm_offset ||
         !nova_vmm_is_canonical(hhdm_offset + frame_physical)) {
-        (void)nova_vmm_user_frame_release(&frame);
-        return 0;
+        failure_stage = 1u;
+        goto cleanup;
     }
+
     const uint64_t first_virtual = NOVA_VMM_USER_BASE;
     const uint64_t alias_virtual = NOVA_VMM_USER_BASE + NOVA_PAGE_SIZE;
     const uint64_t before_value = 0x4e4f564155534552ull;
@@ -737,112 +738,149 @@ static int verify_vmm_address_space_user_mapping(
         (hhdm_offset + frame_physical);
     frame_words[0] = before_value;
 
-    checks_ok = nova_vmm_address_space_create(&second_space);
-    if (!checks_ok)
+    if (!nova_vmm_address_space_create(&second_space)) {
+        failure_stage = 2u;
         goto cleanup;
+    }
 
     first_mapping = nova_vmm_address_space_map(
         space, first_virtual, frame_physical,
         NOVA_VMM_USER | NOVA_VMM_WRITE);
-    alias_mapping = first_mapping && nova_vmm_address_space_map(
+    if (!first_mapping) {
+        failure_stage = 3u;
+        goto cleanup;
+    }
+
+    alias_mapping = nova_vmm_address_space_map(
         space, alias_virtual, frame_physical,
         NOVA_VMM_USER | NOVA_VMM_WRITE);
-    second_mapping = alias_mapping && nova_vmm_address_space_map(
+    if (!alias_mapping) {
+        failure_stage = 4u;
+        goto cleanup;
+    }
+
+    second_mapping = nova_vmm_address_space_map(
         &second_space, first_virtual, frame_physical,
         NOVA_VMM_USER | NOVA_VMM_WRITE);
+    if (!second_mapping) {
+        failure_stage = 5u;
+        goto cleanup;
+    }
 
-    checks_ok = first_mapping && alias_mapping && second_mapping;
-    checks_ok = checks_ok && nova_vmm_user_frame_query(
-        &frame, &references, &release_pending) &&
-        references == 3u && release_pending == 0u;
+    if (!nova_vmm_user_frame_query(&frame, &references, &release_pending) ||
+        references != 3u || release_pending != 0u) {
+        failure_stage = 6u;
+        goto cleanup;
+    }
 
     /* Release is deferred until all aliases in all address spaces are unmapped. */
-    checks_ok = checks_ok && nova_vmm_user_frame_release(&frame) &&
-        nova_vmm_user_frame_query(&frame, &references, &release_pending) &&
-        references == 3u && release_pending == 1u;
+    if (!nova_vmm_user_frame_release(&frame) ||
+        !nova_vmm_user_frame_query(&frame, &references, &release_pending) ||
+        references != 3u || release_pending != 1u) {
+        failure_stage = 7u;
+        goto cleanup;
+    }
 
     uint64_t kernel_physical = 0u;
-    checks_ok = checks_ok &&
-        !nova_vmm_translate(first_virtual, &kernel_physical, NULL) &&
-        !nova_vmm_address_space_map(
+    if (nova_vmm_translate(first_virtual, &kernel_physical, NULL) ||
+        nova_vmm_address_space_map(
             &second_space, alias_virtual, frame_physical,
-            NOVA_VMM_USER | NOVA_VMM_WRITE) &&
-        !nova_vmm_address_space_map(
-            &second_space, NOVA_VMM_USER_LIMIT, frame_physical, NOVA_VMM_USER) &&
-        !nova_vmm_address_space_protect(
+            NOVA_VMM_USER | NOVA_VMM_WRITE) ||
+        nova_vmm_address_space_map(
+            &second_space, NOVA_VMM_USER_LIMIT, frame_physical, NOVA_VMM_USER) ||
+        nova_vmm_address_space_protect(
             space, alias_virtual, NOVA_VMM_USER | NOVA_VMM_WRITE |
-                                  NOVA_VMM_EXECUTE);
-
-    if (checks_ok && nova_vmm_address_space_activate(space)) {
-        volatile uint64_t *first_words =
-            (volatile uint64_t *)(uintptr_t)first_virtual;
-        volatile uint64_t *alias_words =
-            (volatile uint64_t *)(uintptr_t)alias_virtual;
-        checks_ok = first_words[0] == before_value &&
-                    alias_words[0] == before_value;
-        first_words[0] = after_value;
-        checks_ok = checks_ok && alias_words[0] == after_value &&
-                    frame_words[0] == after_value;
-
-        const int protected_page = nova_vmm_address_space_protect(
-            space, alias_virtual, NOVA_VMM_USER);
-        uint64_t protected_physical = 0u, protected_flags = 0u;
-        const int protection_readback = protected_page &&
-            nova_vmm_address_space_translate(space, alias_virtual,
-                                             &protected_physical,
-                                             &protected_flags);
-        checks_ok = checks_ok && protection_readback &&
-            protected_physical == frame_physical &&
-            (protected_flags & NOVA_VMM_USER) != 0u &&
-            (protected_flags & (NOVA_VMM_WRITE | NOVA_VMM_EXECUTE)) == 0u;
-
-        uint64_t removed_physical = 0u;
-        if (nova_vmm_address_space_unmap(space, alias_virtual,
-                                         &removed_physical)) {
-            alias_mapping = 0;
-            checks_ok = checks_ok && removed_physical == frame_physical &&
-                nova_vmm_user_frame_query(
-                    &frame, &references, &release_pending) &&
-                references == 2u && release_pending == 1u;
-        } else {
-            checks_ok = 0;
-        }
-    } else {
-        checks_ok = 0;
+                                  NOVA_VMM_EXECUTE)) {
+        failure_stage = 8u;
+        goto cleanup;
     }
 
-    if (checks_ok && nova_vmm_address_space_activate(&second_space)) {
-        volatile uint64_t *second_words =
-            (volatile uint64_t *)(uintptr_t)first_virtual;
-        checks_ok = second_words[0] == after_value;
-        uint64_t removed_physical = 0u;
-        if (nova_vmm_address_space_unmap(&second_space, first_virtual,
-                                         &removed_physical)) {
-            second_mapping = 0;
-            checks_ok = checks_ok && removed_physical == frame_physical &&
-                nova_vmm_user_frame_query(
-                    &frame, &references, &release_pending) &&
-                references == 1u && release_pending == 1u;
-        } else {
-            checks_ok = 0;
-        }
-    } else {
-        checks_ok = 0;
+    if (!nova_vmm_address_space_activate(space)) {
+        failure_stage = 9u;
+        goto cleanup;
+    }
+    volatile uint64_t *first_words =
+        (volatile uint64_t *)(uintptr_t)first_virtual;
+    volatile uint64_t *alias_words =
+        (volatile uint64_t *)(uintptr_t)alias_virtual;
+    if (first_words[0] != before_value || alias_words[0] != before_value) {
+        failure_stage = 10u;
+        goto cleanup;
+    }
+    first_words[0] = after_value;
+    if (alias_words[0] != after_value || frame_words[0] != after_value) {
+        failure_stage = 11u;
+        goto cleanup;
     }
 
-    if (checks_ok && nova_vmm_address_space_activate(space)) {
-        uint64_t removed_physical = 0u;
-        if (nova_vmm_address_space_unmap(space, first_virtual,
-                                         &removed_physical)) {
-            first_mapping = 0;
-            checks_ok = checks_ok && removed_physical == frame_physical &&
-                !nova_vmm_user_frame_query(
-                    &frame, &references, &release_pending);
-        } else {
-            checks_ok = 0;
-        }
-    } else {
-        checks_ok = 0;
+    if (!nova_vmm_address_space_protect(space, alias_virtual, NOVA_VMM_USER)) {
+        failure_stage = 12u;
+        goto cleanup;
+    }
+    uint64_t protected_physical = 0u, protected_flags = 0u;
+    if (!nova_vmm_address_space_translate(space, alias_virtual,
+                                         &protected_physical,
+                                         &protected_flags) ||
+        protected_physical != frame_physical ||
+        (protected_flags & NOVA_VMM_USER) == 0u ||
+        (protected_flags & (NOVA_VMM_WRITE | NOVA_VMM_EXECUTE)) != 0u) {
+        failure_stage = 13u;
+        goto cleanup;
+    }
+
+    uint64_t removed_physical = 0u;
+    if (!nova_vmm_address_space_unmap(space, alias_virtual,
+                                     &removed_physical) ||
+        removed_physical != frame_physical) {
+        failure_stage = 14u;
+        goto cleanup;
+    }
+    alias_mapping = 0;
+    if (!nova_vmm_user_frame_query(&frame, &references, &release_pending) ||
+        references != 2u || release_pending != 1u) {
+        failure_stage = 15u;
+        goto cleanup;
+    }
+
+    if (!nova_vmm_address_space_activate(&second_space)) {
+        failure_stage = 16u;
+        goto cleanup;
+    }
+    volatile uint64_t *second_words =
+        (volatile uint64_t *)(uintptr_t)first_virtual;
+    if (second_words[0] != after_value) {
+        failure_stage = 17u;
+        goto cleanup;
+    }
+    removed_physical = 0u;
+    if (!nova_vmm_address_space_unmap(&second_space, first_virtual,
+                                     &removed_physical) ||
+        removed_physical != frame_physical) {
+        failure_stage = 18u;
+        goto cleanup;
+    }
+    second_mapping = 0;
+    if (!nova_vmm_user_frame_query(&frame, &references, &release_pending) ||
+        references != 1u || release_pending != 1u) {
+        failure_stage = 19u;
+        goto cleanup;
+    }
+
+    if (!nova_vmm_address_space_activate(space)) {
+        failure_stage = 20u;
+        goto cleanup;
+    }
+    removed_physical = 0u;
+    if (!nova_vmm_address_space_unmap(space, first_virtual,
+                                     &removed_physical) ||
+        removed_physical != frame_physical) {
+        failure_stage = 21u;
+        goto cleanup;
+    }
+    first_mapping = 0;
+    if (nova_vmm_user_frame_query(&frame, &references, &release_pending)) {
+        failure_stage = 22u;
+        goto cleanup;
     }
 
 cleanup:
@@ -852,41 +890,33 @@ cleanup:
 
     if (alias_mapping) {
         uint64_t removed = 0u;
-        if (nova_vmm_address_space_unmap(space, alias_virtual, &removed)) {
+        if (nova_vmm_address_space_unmap(space, NOVA_VMM_USER_BASE + NOVA_PAGE_SIZE,
+                                         &removed) && removed == frame_physical)
             alias_mapping = 0;
-            if (removed != frame_physical) checks_ok = 0;
-        } else {
+        else
             stop_machine();
-        }
     }
     if (second_mapping) {
         uint64_t removed = 0u;
-        if (nova_vmm_address_space_unmap(&second_space, first_virtual, &removed)) {
+        if (nova_vmm_address_space_unmap(&second_space, NOVA_VMM_USER_BASE,
+                                         &removed) && removed == frame_physical)
             second_mapping = 0;
-            if (removed != frame_physical) checks_ok = 0;
-        } else {
+        else
             stop_machine();
-        }
     }
     if (first_mapping) {
         uint64_t removed = 0u;
-        if (nova_vmm_address_space_unmap(space, first_virtual, &removed)) {
+        if (nova_vmm_address_space_unmap(space, NOVA_VMM_USER_BASE,
+                                         &removed) && removed == frame_physical)
             first_mapping = 0;
-            if (removed != frame_physical) checks_ok = 0;
-        } else {
+        else
             stop_machine();
-        }
     }
 
-    if (frame.ready) {
-        uint32_t remaining = 0u;
-        uint8_t pending = 0u;
-        if (nova_vmm_user_frame_query(&frame, &remaining, &pending)) {
-            if (remaining != 0u) {
-                checks_ok = 0;
-            } else if (!nova_vmm_user_frame_release(&frame)) {
-                checks_ok = 0;
-            }
+    if (frame.ready &&
+        nova_vmm_user_frame_query(&frame, &references, &release_pending)) {
+        if (references != 0u || !nova_vmm_user_frame_release(&frame)) {
+            if (failure_stage == 0u) failure_stage = 23u;
         }
     }
 
@@ -895,14 +925,26 @@ cleanup:
         stop_machine();
 
     /* Slot reuse must not make an old generation-checked handle valid again. */
-    checks_ok = checks_ok && nova_vmm_user_frame_alloc(&recycled) &&
-        recycled.slot == stale_frame.slot &&
-        recycled.generation != stale_frame.generation &&
-        !nova_vmm_user_frame_query(&stale_frame, &references, &release_pending) &&
-        !nova_vmm_user_frame_release(&stale_frame) &&
-        nova_vmm_user_frame_release(&recycled) && !recycled.ready;
+    if (!nova_vmm_user_frame_alloc(&recycled)) {
+        if (failure_stage == 0u) failure_stage = 24u;
+    } else {
+        if (recycled.slot != stale_frame.slot ||
+            recycled.generation == stale_frame.generation ||
+            nova_vmm_user_frame_query(&stale_frame, &references, &release_pending) ||
+            nova_vmm_user_frame_release(&stale_frame)) {
+            if (failure_stage == 0u) failure_stage = 25u;
+        }
+        if (!nova_vmm_user_frame_release(&recycled) && failure_stage == 0u)
+            failure_stage = 26u;
+    }
 
-    return checks_ok;
+    if (failure_stage != 0u) {
+        console_write("User frame probe failed at stage ");
+        print_unsigned(failure_stage);
+        console_write(".\n");
+        return 0;
+    }
+    return 1;
 }
 
 static int verify_vmm_address_space_root_lifecycle(uint64_t hhdm_offset) {
