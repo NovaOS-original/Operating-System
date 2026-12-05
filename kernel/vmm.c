@@ -635,10 +635,9 @@ static int user_copy_range_preflight(
         return 0;
     if (length == 0u)
         return 1;
-    if (length > NOVA_VMM_MAX_USER_COPY_BYTES ||
-        user_address < NOVA_VMM_USER_BASE ||
-        user_address >= NOVA_VMM_USER_LIMIT ||
-        (uint64_t)length > NOVA_VMM_USER_LIMIT - user_address)
+    if (!nova_vmm_region_policy_copy_range_valid(
+            user_address, (uint64_t)length, NOVA_VMM_USER_BASE,
+            NOVA_VMM_USER_LIMIT, NOVA_VMM_MAX_USER_COPY_BYTES))
         return 0;
 
     const uint64_t first_page = user_address & ~(X86_PAGE_SIZE - 1u);
