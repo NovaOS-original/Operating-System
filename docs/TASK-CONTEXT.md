@@ -54,6 +54,17 @@ the writable kernel-stack memory represented by the supplied virtual address.
 The function does not map pages, allocate a stack, activate CR3, change TSS.RSP0
 or enter user mode.
 
+## Cooperative task-state transitions
+
+The task-context policy provides three host-testable operations. A READY context
+can become RUNNING only after its saved frame is validated. A RUNNING context
+can capture a new READY frame only from the voluntary DPL3 `int 0x80` yield
+vector (128); rejected frames leave the original context unchanged. A RUNNING
+context can become EXITED or FAULTED only after its final saved frame validates,
+and the saved-frame pointer is cleared so a terminal task cannot be resumed.
+These are metadata transitions; they do not perform a CPU switch or reclaim
+resources.
+
 ## Task metadata
 
 `struct nova_task_context` associates the saved frame with:

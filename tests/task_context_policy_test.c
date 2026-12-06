@@ -134,9 +134,71 @@ static void test_initial_frame_rejections(void) {
     assert(!context.ready);
 }
 
+
+static void test_task_context_transitions(void) {
+    _Alignas(16) struct nova_interrupt_frame initial_frame;
+    _Alignas(16) struct nova_interrupt_frame yielded_frame;
+    _Alignas(16) struct nova_interrupt_frame invalid_frame;
+    struct nova_task_context context = {0};
+
+    assert(nova_task_context_initialize(
+        &context, &initial_frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 21u, TEST_ENTRY, TEST_USER_STACK));
+    assert(context.state == NOVA_PROCESS_READY);
+    assert(nova_task_context_mark_running_at(&context, TEST_FRAME_ADDRESS));
+    assert(context.state == NOVA_PROCESS_RUNNING);
+    assert(!nova_task_context_mark_running_at(&context, TEST_FRAME_ADDRESS));
+
+    yielded_frame = initial_frame;
+    yielded_frame.vector = 128u;
+    yielded_frame.rax = 0u; /* The yield syscall returns zero to the caller. */
+    assert(nova_task_context_capture_yield(
+        &context, &yielded_frame, TEST_FRAME_ADDRESS));
+    assert(context.state == NOVA_PROCESS_READY);
+    assert(context.saved_frame == &yielded_frame);
+
+    assert(nova_task_context_mark_running_at(&context, TEST_FRAME_ADDRESS));
+    invalid_frame = yielded_frame;
+    invalid_frame.vector = 65u; /* Device IRQs are not voluntary yield points. */
+    assert(!nova_task_context_capture_yield(
+        &context, &invalid_frame, TEST_FRAME_ADDRESS));
+    assert(context.state == NOVA_PROCESS_RUNNING);
+    assert(context.saved_frame == &yielded_frame);
+
+    invalid_frame = yielded_frame;
+    invalid_frame.cs = 0x08u;
+    assert(!nova_task_context_capture_yield(
+        &context, &invalid_frame, TEST_FRAME_ADDRESS));
+    assert(context.state == NOVA_PROCESS_RUNNING);
+    assert(context.saved_frame == &yielded_frame);
+
+    assert(!nova_task_context_mark_terminal_at(
+        &context, TEST_FRAME_ADDRESS, NOVA_PROCESS_READY));
+    assert(!nova_task_context_mark_terminal_at(
+        &context, TEST_FRAME_ADDRESS + 8u, NOVA_PROCESS_EXITED));
+    assert(nova_task_context_mark_terminal_at(
+        &context, TEST_FRAME_ADDRESS, NOVA_PROCESS_EXITED));
+    assert(context.state == NOVA_PROCESS_EXITED);
+    assert(context.saved_frame == NULL);
+    assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
+    assert(!nova_task_context_mark_running_at(&context, TEST_FRAME_ADDRESS));
+
+    struct nova_task_context faulted = {0};
+    assert(nova_task_context_initialize(
+        &faulted, &initial_frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 22u, TEST_ENTRY, TEST_USER_STACK));
+    assert(nova_task_context_mark_running_at(
+        &faulted, TEST_FRAME_ADDRESS));
+    assert(nova_task_context_mark_terminal_at(
+        &faulted, TEST_FRAME_ADDRESS, NOVA_PROCESS_FAULTED));
+    assert(faulted.state == NOVA_PROCESS_FAULTED);
+    assert(faulted.saved_frame == NULL);
+}
+
 int main(void) {
     test_initial_frame();
     test_initial_frame_rejections();
+    test_task_context_transitions();
 
     struct nova_interrupt_frame frame;
     struct nova_task_context context;
