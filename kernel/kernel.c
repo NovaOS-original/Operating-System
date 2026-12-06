@@ -1744,9 +1744,40 @@ void kernel_main(void) {
     nova_cpu_detect(&cpu_info);
 
     struct limine_framebuffer_response *fb_response = framebuffer_request.response;
-    if (fb_response != NULL && fb_response->framebuffer_count > 0 &&
-        fb_response->framebuffers != NULL && fb_response->framebuffers[0] != NULL)
-        nova_gfx_init(fb_response->framebuffers[0]);
+    nova_serial_write("NOVA FB TRACE: checking Limine framebuffer response.\\n");
+    if (fb_response == NULL) {
+        nova_serial_write("NOVA FB TRACE: response is NULL.\\n");
+    } else {
+        nova_serial_write("NOVA FB TRACE: framebuffer count = ");
+        print_unsigned(fb_response->framebuffer_count);
+        nova_serial_write("\\n");
+        if (fb_response->framebuffers == NULL || fb_response->framebuffer_count == 0u ||
+            fb_response->framebuffers[0] == NULL) {
+            nova_serial_write("NOVA FB TRACE: no usable framebuffer descriptor.\\n");
+        } else {
+            struct limine_framebuffer *fb = fb_response->framebuffers[0];
+            nova_serial_write("NOVA FB TRACE: width=");
+            print_unsigned(fb->width);
+            nova_serial_write(" height=");
+            print_unsigned(fb->height);
+            nova_serial_write(" bpp=");
+            print_unsigned(fb->bpp);
+            nova_serial_write(" pitch=");
+            print_unsigned(fb->pitch);
+            nova_serial_write(" address=");
+            nova_serial_write(fb->address != NULL ? "present\\n" : "NULL\\n");
+            if (fb->address == NULL)
+                nova_serial_write("NOVA FB TRACE: rejected because address is NULL.\\n");
+            else if (fb->bpp != 24u && fb->bpp != 32u)
+                nova_serial_write("NOVA FB TRACE: rejected because bpp is not 24 or 32.\\n");
+            else if (fb->width < 320u || fb->height < 240u)
+                nova_serial_write("NOVA FB TRACE: rejected because dimensions are below 320x240.\\n");
+            nova_gfx_init(fb);
+        }
+    }
+    nova_serial_write(nova_gfx_ready() ?
+        "NOVA FB TRACE: framebuffer console initialized.\\n" :
+        "NOVA FB TRACE: framebuffer console remains unavailable.\\n");
 
     nova_interrupt_init();
 #if defined(NOVA_TEST_PAGE_FAULT)
