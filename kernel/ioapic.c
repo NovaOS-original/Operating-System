@@ -196,7 +196,10 @@ int nova_ioapic_init(const struct nova_acpi_summary *acpi) {
         const uint32_t hardware_id_register =
             ioapic_read(runtime, IOAPIC_REG_ID);
         const uint8_t hardware_id = (uint8_t)((hardware_id_register >> 24) & 0x0fu);
-        if (hardware_id != (uint8_t)(record->id & 0x0fu))
+        ioapic_summary.expected_id = (uint8_t)(record->id & 0x0fu);
+        ioapic_summary.observed_id = hardware_id;
+        ioapic_summary.id_mismatch_valid = 1u;
+        if (hardware_id != ioapic_summary.expected_id)
             return fail(NOVA_IOAPIC_ID_MISMATCH, 1);
 
         const uint32_t version = ioapic_read(runtime, IOAPIC_REG_VERSION);
