@@ -7,7 +7,9 @@ Ring-3 execution is implemented yet.
 ## Saved frame
 
 The common interrupt entry in `kernel/interrupts.S` pushes the general-purpose
-registers before calling `nova_interrupt_dispatch`. For an interrupt that
+registers before calling `nova_interrupt_dispatch`. The dispatcher returns the
+frame pointer that the assembly epilogue restores; current paths return the
+same frame, while a future scheduler may select another validated frame. For an interrupt that
 originated in CPL3, `struct nova_interrupt_frame` is 22 64-bit words
 (176 bytes), in this order:
 
@@ -86,7 +88,8 @@ mapped with the correct user permissions in the context's address space.
 
 ## Current limitation
 
-The existing interrupt dispatcher still returns through the interrupted
-frame and the current process smoke test still runs one task at a time.
-Per-task saved-frame switching, CR3/TSS.RSP0 handoff, yield/exit scheduling,
-stdin ownership, and two-task Ring-3 QEMU tests remain future work.
+The interrupt entry can now restore a dispatcher-selected frame, but all
+current dispatch paths still select the frame they received. The current
+process smoke test still runs one task at a time. Per-task saved-frame
+switching, CR3/TSS.RSP0 handoff, yield/exit scheduling, stdin ownership, and
+two-task Ring-3 QEMU tests remain future work.

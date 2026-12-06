@@ -11,6 +11,10 @@ struct nova_interrupt_frame {
     uint64_t user_rsp, user_ss;
 };
 
+/* The dispatcher returns the frame that the common ISR epilogue must restore. */
+struct nova_interrupt_frame *nova_interrupt_dispatch(
+    struct nova_interrupt_frame *frame);
+
 void nova_interrupt_init(void);
 __attribute__((noreturn)) void nova_interrupt_test_double_fault(void);
 uint64_t nova_timer_ticks(void);
