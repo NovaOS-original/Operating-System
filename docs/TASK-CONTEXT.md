@@ -70,8 +70,11 @@ validated READY context descriptors. It refuses to choose a second context while
 any descriptor remains RUNNING, skips malformed READY frames without changing
 them, and marks exactly one selected descriptor RUNNING. The caller must
 serialize this policy (the current design keeps interrupts disabled around
-scheduler-critical state). The selector returns metadata only: it does not load
-the selected CR3, update TSS.RSP0, or change the active kernel stack.
+scheduler-critical state). The selector returns metadata only; runtime code performs the handoff. The
+cooperative test scheduler disables maskable interrupts while modifying
+scheduler state, then updates TSS.RSP0 and activates the selected registered
+address-space root before the ISR epilogue restores that task's frame. The
+single-CPU implementation never runs two tasks concurrently.
 
 ## Task metadata
 
@@ -105,11 +108,21 @@ This check is a policy guard, not a substitute for page-table permission
 checks. The scheduler must still validate that the saved RIP and user RSP are
 mapped with the correct user permissions in the context's address space.
 
-## Current limitation
+## Runtime test and remaining limitations
 
-The interrupt entry can now restore a dispatcher-selected frame, but all
-current dispatch paths still select the frame they received. The new round-robin
-selector is host-tested policy only and is not yet called by the interrupt
-dispatcher. The process smoke test still runs one task at a time. Per-task
-saved-frame switching, atomic CR3/TSS.RSP0 handoff, yield/exit scheduling,
-stdin ownership, and two-task Ring-3 QEMU tests remain future work.
+The kernel now runs two separate Ring-3 test tasks in deterministic
+round-robin order. Each task owns a distinct cloned user address space and a
+separate guarded supervisor kernel stack. The DPL3 `int 0x80` yield syscall
+captures the current frame, changes the task back to READY, selects the next
+validated frame, updates TSS.RSP0 and activates the next registered CR3 before
+the common ISR epilogue restores it. Task exit is terminal and the test
+returns to its suspended kernel caller only after both tasks have exited.
+Kernel-stack and user-region resources are reclaimed after the scheduler has
+returned to the kernel root.
+
+This test is cooperative, single-CPU and deterministic. It does not implement
+preemption, SMP, per-CPU scheduler state, blocking waits, independently owned
+stdin queues, general process loading, filesystem-backed applications,
+dynamic linking, or production-grade fault isolation. The cooperative QEMU
+test exercises stdout, yield, CR3/TSS.RSP0 switching and clean task exit. User
+fault containment for the multi-task case remains a follow-up validation target.

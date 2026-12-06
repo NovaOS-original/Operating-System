@@ -1254,8 +1254,9 @@ int nova_vmm_address_space_free_region(
 
 int nova_vmm_address_space_activate(
     const struct nova_vmm_address_space *space) {
-    if (!address_space_handle_valid(space) ||
-        root_physical != kernel_root_physical)
+    /* Registered-root switching is supported on the current single CPU.
+       Mapping changes remain restricted to the kernel root. */
+    if (!address_space_handle_valid(space))
         return 0;
 
     volatile uint64_t *new_root = table_from_physical(space->root_physical);
