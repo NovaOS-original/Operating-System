@@ -73,4 +73,4 @@ nova_task_context_return_to_kernel:
 1:  hlt
     jmp 1b
 .size nova_task_context_return_to_kernel, . - nova_task_context_return_to_kernel
-.section .note.GNU-stack, @progbits
+.section .note.GNU-stack, %progbits
