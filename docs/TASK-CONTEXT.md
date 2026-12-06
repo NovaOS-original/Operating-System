@@ -41,6 +41,17 @@ callee-saved SysV registers RBX, RBP and R12-R15. The IRET state contains the
 instruction pointer, privilege selector, flags, and user stack. The final two
 words are present for a privilege transition from CPL3 to CPL0.
 
+## Constructing a first task frame
+
+`nova_task_context_initialize` builds a first-return frame at
+`kernel_stack_top - sizeof(struct nova_interrupt_frame)`. It clears all
+general-purpose register values, sets the NOVA DPL3 code/data selectors, sets
+RFLAGS to the fixed bit plus IF, and starts the context in READY state. The
+caller owns the mapping and must ensure the supplied frame pointer refers to
+the writable kernel-stack memory represented by the supplied virtual address.
+The function does not map pages, allocate a stack, activate CR3, change TSS.RSP0
+or enter user mode.
+
 ## Task metadata
 
 `struct nova_task_context` associates the saved frame with:

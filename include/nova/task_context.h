@@ -17,6 +17,20 @@ struct nova_task_context {
     uint8_t ready;
 };
 
+/* Prepare a first CPL3 return frame at the top of a task's private kernel
+   stack. frame_address is the kernel virtual address represented by frame;
+   callers must ensure that frame points to that writable mapped location. */
+int nova_task_context_initialize(
+    struct nova_task_context *context,
+    struct nova_interrupt_frame *frame,
+    uint64_t frame_address,
+    uint64_t address_space_root,
+    uint64_t kernel_stack_bottom,
+    uint64_t kernel_stack_top,
+    uint64_t generation,
+    uint64_t user_entry,
+    uint64_t user_stack);
+
 /* frame_address is explicit so the policy can be host-tested with a synthetic
    kernel virtual address while saved_frame points to ordinary host memory. */
 int nova_task_context_validate_at(

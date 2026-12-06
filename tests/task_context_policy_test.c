@@ -8,20 +8,23 @@
 #define TEST_STACK_BOTTOM UINT64_C(0xfffffe0000001000)
 #define TEST_STACK_TOP    UINT64_C(0xfffffe0000003000)
 #define TEST_FRAME_ADDRESS (TEST_STACK_TOP - sizeof(struct nova_interrupt_frame))
+#define TEST_CR3 UINT64_C(0x12345000)
+#define TEST_ENTRY (NOVA_VMM_USER_BASE + 0x2000u)
+#define TEST_USER_STACK (NOVA_VMM_USER_BASE + 0x6000u)
 
 static void make_valid(struct nova_task_context *context,
                        struct nova_interrupt_frame *frame) {
     *frame = (struct nova_interrupt_frame){
         .vector = 128u,
-        .rip = NOVA_VMM_USER_BASE + 0x2000u,
+        .rip = TEST_ENTRY,
         .cs = NOVA_GDT_USER_CODE_SELECTOR,
         .rflags = 0x202u,
-        .user_rsp = NOVA_VMM_USER_BASE + 0x6000u,
+        .user_rsp = TEST_USER_STACK,
         .user_ss = NOVA_GDT_USER_DATA_SELECTOR
     };
     *context = (struct nova_task_context){
         .saved_frame = frame,
-        .address_space_root = 0x12345000u,
+        .address_space_root = TEST_CR3,
         .kernel_stack_bottom = TEST_STACK_BOTTOM,
         .kernel_stack_top = TEST_STACK_TOP,
         .generation = 7u,
@@ -30,14 +33,117 @@ static void make_valid(struct nova_task_context *context,
     };
 }
 
+static void test_initial_frame(void) {
+    _Alignas(16) struct nova_interrupt_frame frame;
+    struct nova_task_context context = {0};
+
+    assert(nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 9u, TEST_ENTRY, TEST_USER_STACK));
+    assert(context.ready == 1u);
+    assert(context.state == NOVA_PROCESS_READY);
+    assert(context.generation == 9u);
+    assert(context.saved_frame == &frame);
+    assert(context.address_space_root == TEST_CR3);
+    assert(context.kernel_stack_bottom == TEST_STACK_BOTTOM);
+    assert(context.kernel_stack_top == TEST_STACK_TOP);
+    assert(nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
+
+    assert(frame.r15 == 0u && frame.r14 == 0u && frame.r13 == 0u);
+    assert(frame.r12 == 0u && frame.r11 == 0u && frame.r10 == 0u);
+    assert(frame.r9 == 0u && frame.r8 == 0u && frame.rsi == 0u);
+    assert(frame.rdi == 0u && frame.rbp == 0u && frame.rdx == 0u);
+    assert(frame.rcx == 0u && frame.rbx == 0u && frame.rax == 0u);
+    assert(frame.vector == 0u && frame.error_code == 0u);
+    assert(frame.rip == TEST_ENTRY);
+    assert(frame.cs == NOVA_GDT_USER_CODE_SELECTOR);
+    assert(frame.rflags == 0x202u);
+    assert(frame.user_rsp == TEST_USER_STACK);
+    assert(frame.user_ss == NOVA_GDT_USER_DATA_SELECTOR);
+
+    struct nova_task_context not_empty = context;
+    assert(!nova_task_context_initialize(
+        &not_empty, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 10u, TEST_ENTRY, TEST_USER_STACK));
+}
+
+static void test_initial_frame_rejections(void) {
+    _Alignas(16) struct nova_interrupt_frame frame;
+    struct nova_task_context context;
+
+    context = (struct nova_task_context){0};
+    assert(!nova_task_context_initialize(
+        &context, NULL, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u, TEST_ENTRY, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS + 16u, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u, TEST_ENTRY, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, 0u,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u, TEST_ENTRY, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 0u, TEST_ENTRY, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM + 1u, TEST_STACK_TOP, 1u, TEST_ENTRY, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_BOTTOM + 128u, 1u,
+        TEST_ENTRY, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u,
+        NOVA_VMM_USER_BASE - 1u, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u,
+        NOVA_VMM_USER_LIMIT, TEST_USER_STACK));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u,
+        TEST_ENTRY, NOVA_VMM_USER_BASE));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u,
+        TEST_ENTRY, NOVA_VMM_USER_LIMIT + 1u));
+    assert(!context.ready);
+
+    assert(!nova_task_context_initialize(
+        &context, &frame, TEST_FRAME_ADDRESS, TEST_CR3,
+        TEST_STACK_BOTTOM, TEST_STACK_TOP, 1u,
+        TEST_ENTRY, TEST_USER_STACK + 8u));
+    assert(!context.ready);
+}
+
 int main(void) {
+    test_initial_frame();
+    test_initial_frame_rejections();
+
     struct nova_interrupt_frame frame;
     struct nova_task_context context;
     make_valid(&context, &frame);
 
     assert(TEST_FRAME_ADDRESS % 16u == 0u);
     assert(nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
-    /* The normal wrapper checks the real pointer, not the synthetic test VA. */
     assert(!nova_task_context_validate(&context));
 
     context.state = NOVA_PROCESS_RUNNING;
@@ -59,7 +165,7 @@ int main(void) {
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
     context.address_space_root = UINT64_C(0x0010000000000000);
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
-    context.address_space_root = 0x12345000u;
+    context.address_space_root = TEST_CR3;
 
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS + 8u));
     assert(!nova_task_context_validate_at(&context, TEST_STACK_BOTTOM - 16u));
@@ -89,13 +195,13 @@ int main(void) {
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
     frame.rip = NOVA_VMM_USER_LIMIT;
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
-    frame.rip = NOVA_VMM_USER_BASE + 0x2000u;
+    frame.rip = TEST_ENTRY;
 
     frame.user_rsp = NOVA_VMM_USER_BASE;
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
     frame.user_rsp = NOVA_VMM_USER_LIMIT + 1u;
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));
-    frame.user_rsp = NOVA_VMM_USER_BASE + 0x6000u;
+    frame.user_rsp = TEST_USER_STACK;
 
     frame.rflags = 0x200u;
     assert(!nova_task_context_validate_at(&context, TEST_FRAME_ADDRESS));

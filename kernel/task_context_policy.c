@@ -28,6 +28,17 @@ static int root_valid(uint64_t root) {
            (root & ~NOVA_TASK_CR3_ADDRESS_MASK) == 0u;
 }
 
+static int context_empty(const struct nova_task_context *context) {
+    return context != NULL &&
+           context->saved_frame == NULL &&
+           context->address_space_root == 0u &&
+           context->kernel_stack_bottom == 0u &&
+           context->kernel_stack_top == 0u &&
+           context->generation == 0u &&
+           context->state == NOVA_PROCESS_FREE &&
+           context->ready == 0u;
+}
+
 int nova_task_context_validate_at(
     const struct nova_task_context *context, uint64_t frame_address) {
     if (context == NULL || context->ready == 0u ||
@@ -76,4 +87,57 @@ int nova_task_context_validate(const struct nova_task_context *context) {
         return 0;
     return nova_task_context_validate_at(
         context, (uint64_t)(uintptr_t)context->saved_frame);
+}
+
+int nova_task_context_initialize(
+    struct nova_task_context *context,
+    struct nova_interrupt_frame *frame,
+    uint64_t frame_address,
+    uint64_t address_space_root,
+    uint64_t kernel_stack_bottom,
+    uint64_t kernel_stack_top,
+    uint64_t generation,
+    uint64_t user_entry,
+    uint64_t user_stack) {
+    if (!context_empty(context) || frame == NULL ||
+        ((uintptr_t)frame & 0x0fu) != 0u ||
+        !root_valid(address_space_root) ||
+        generation == 0u ||
+        user_entry < NOVA_VMM_USER_BASE ||
+        user_entry >= NOVA_VMM_USER_LIMIT ||
+        user_stack <= NOVA_VMM_USER_BASE ||
+        user_stack > NOVA_VMM_USER_LIMIT ||
+        (user_stack & 0x0fu) != 0u ||
+        kernel_stack_top < kernel_stack_bottom ||
+        kernel_stack_top - kernel_stack_bottom <
+            sizeof(struct nova_interrupt_frame) ||
+        kernel_stack_top < sizeof(struct nova_interrupt_frame) ||
+        frame_address !=
+            kernel_stack_top - sizeof(struct nova_interrupt_frame))
+        return 0;
+
+    struct nova_interrupt_frame prepared = {
+        .rip = user_entry,
+        .cs = NOVA_GDT_USER_CODE_SELECTOR,
+        .rflags = NOVA_RFLAGS_FIXED | NOVA_RFLAGS_IF,
+        .user_rsp = user_stack,
+        .user_ss = NOVA_GDT_USER_DATA_SELECTOR
+    };
+    struct nova_task_context candidate = {
+        .saved_frame = &prepared,
+        .address_space_root = address_space_root,
+        .kernel_stack_bottom = kernel_stack_bottom,
+        .kernel_stack_top = kernel_stack_top,
+        .generation = generation,
+        .state = NOVA_PROCESS_READY,
+        .ready = 1u
+    };
+
+    if (!nova_task_context_validate_at(&candidate, frame_address))
+        return 0;
+
+    *frame = prepared;
+    candidate.saved_frame = frame;
+    *context = candidate;
+    return 1;
 }
