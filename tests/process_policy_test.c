@@ -89,6 +89,68 @@ int main(void) {
         assert(nova_process_policy_release(
             slots, NOVA_PROCESS_POLICY_CAPACITY, &full[i]));
 
+    /* Deterministic cooperative round-robin selection of two tasks. */
+    struct nova_process_policy_handle round_robin[2] = {{0}, {0}};
+    struct nova_process_policy_handle scheduled = {0};
+    uint32_t cursor = NOVA_PROCESS_POLICY_CAPACITY - 1u;
+
+    assert(nova_process_policy_create(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &next_generation,
+        &round_robin[0]));
+    assert(nova_process_policy_create(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &next_generation,
+        &round_robin[1]));
+    assert(nova_process_policy_transition(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &round_robin[0],
+        NOVA_PROCESS_READY));
+    assert(nova_process_policy_transition(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &round_robin[1],
+        NOVA_PROCESS_READY));
+
+    assert(nova_process_policy_schedule_next(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &cursor, &scheduled));
+    assert(scheduled.slot == round_robin[0].slot &&
+           scheduled.generation == round_robin[0].generation);
+    assert(!nova_process_policy_schedule_next(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &cursor,
+        &(struct nova_process_policy_handle){0}));
+    assert(!nova_process_policy_yield(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &round_robin[1]));
+    assert(nova_process_policy_yield(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &scheduled));
+    scheduled = (struct nova_process_policy_handle){0};
+
+    assert(nova_process_policy_schedule_next(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &cursor, &scheduled));
+    assert(scheduled.slot == round_robin[1].slot &&
+           scheduled.generation == round_robin[1].generation);
+    assert(nova_process_policy_yield(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &scheduled));
+    scheduled = (struct nova_process_policy_handle){0};
+
+    /* Wrap-around is deterministic, and terminal tasks are skipped. */
+    assert(nova_process_policy_schedule_next(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &cursor, &scheduled));
+    assert(scheduled.slot == round_robin[0].slot);
+    assert(nova_process_policy_transition(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &scheduled,
+        NOVA_PROCESS_EXITED));
+    scheduled = (struct nova_process_policy_handle){0};
+    assert(nova_process_policy_schedule_next(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &cursor, &scheduled));
+    assert(scheduled.slot == round_robin[1].slot);
+    assert(nova_process_policy_transition(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &scheduled,
+        NOVA_PROCESS_FAULTED));
+    scheduled = (struct nova_process_policy_handle){0};
+
+    assert(!nova_process_policy_schedule_next(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &cursor, &scheduled));
+    assert(nova_process_policy_release(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &round_robin[0]));
+    assert(nova_process_policy_release(
+        slots, NOVA_PROCESS_POLICY_CAPACITY, &round_robin[1]));
+
     puts("NOVA process lifecycle policy tests passed.");
     return 0;
 }
