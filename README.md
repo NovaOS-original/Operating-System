@@ -19,7 +19,7 @@ The APIC timer is a local timer source. The keyboard is the first device interru
 
 ## Task-context contract
 
-The x86_64 saved-frame layout and host-tested validation rules are documented in [docs/TASK-CONTEXT.md](docs/TASK-CONTEXT.md). This is a validation contract only; CPU context switching is not yet implemented.
+The x86_64 saved-frame layout, host-tested validation rules and initial Ring-3 frame constructor are documented in [docs/TASK-CONTEXT.md](docs/TASK-CONTEXT.md). These prepare a task's first IRET frame but do not perform CPU context switching.
 
 ## Build
 
