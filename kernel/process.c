@@ -299,6 +299,7 @@ struct nova_interrupt_frame *nova_process_handle_syscall(struct nova_interrupt_f
     }
 
     frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS);
+    return frame;
 }
 
 int nova_process_handle_user_exception(
