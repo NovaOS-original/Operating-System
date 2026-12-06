@@ -669,8 +669,16 @@ static void kernel_runtime_main(void *context) {
     console_write("Type HELP to see the available commands.\n\n");
     console_prompt();
 
-    /* The caller enters with IF clear while RSP is being handed over. */
+    /* The caller enters with IF clear while RSP is being handed over.
+       Keep maskable interrupts disabled during the intentional runtime/RSP0
+       guard-fault probes so a pending APIC timer cannot race the fault under
+       test. Normal interactive boots enable interrupts here. */
+#if !defined(NOVA_TEST_RUNTIME_STACK_GUARD_LOW_FAULT) && \
+    !defined(NOVA_TEST_RUNTIME_STACK_GUARD_HIGH_FAULT) && \
+    !defined(NOVA_TEST_RSP0_GUARD_LOW_FAULT) && \
+    !defined(NOVA_TEST_RSP0_GUARD_HIGH_FAULT)
     __asm__ volatile ("sti" : : : "memory");
+#endif
 #if defined(NOVA_TEST_RUNTIME_STACK_GUARD_LOW_FAULT)
     console_write("NOVA RUNTIME STACK GUARD TEST: provoking supervisor write at the active execution stack lower guard.\n");
     *(volatile uint64_t *)(uintptr_t)guarded_runtime_stack.low_guard =
