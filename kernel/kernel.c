@@ -1744,9 +1744,40 @@ void kernel_main(void) {
     nova_cpu_detect(&cpu_info);
 
     struct limine_framebuffer_response *fb_response = framebuffer_request.response;
-    if (fb_response != NULL && fb_response->framebuffer_count > 0 &&
-        fb_response->framebuffers != NULL && fb_response->framebuffers[0] != NULL)
-        nova_gfx_init(fb_response->framebuffers[0]);
+    nova_serial_write("NOVA FB TRACE: checking Limine framebuffer response.\\n");
+    if (fb_response == NULL) {
+        nova_serial_write("NOVA FB TRACE: response is NULL.\\n");
+    } else {
+        nova_serial_write("NOVA FB TRACE: framebuffer count = ");
+        print_unsigned(fb_response->framebuffer_count);
+        nova_serial_write("\\n");
+        if (fb_response->framebuffers == NULL || fb_response->framebuffer_count == 0u ||
+            fb_response->framebuffers[0] == NULL) {
+            nova_serial_write("NOVA FB TRACE: no usable framebuffer descriptor.\\n");
+        } else {
+            struct limine_framebuffer *fb = fb_response->framebuffers[0];
+            nova_serial_write("NOVA FB TRACE: width=");
+            print_unsigned(fb->width);
+            nova_serial_write(" height=");
+            print_unsigned(fb->height);
+            nova_serial_write(" bpp=");
+            print_unsigned(fb->bpp);
+            nova_serial_write(" pitch=");
+            print_unsigned(fb->pitch);
+            nova_serial_write(" address=");
+            nova_serial_write(fb->address != NULL ? "present\\n" : "NULL\\n");
+            if (fb->address == NULL)
+                nova_serial_write("NOVA FB TRACE: rejected because address is NULL.\\n");
+            else if (fb->bpp != 24u && fb->bpp != 32u)
+                nova_serial_write("NOVA FB TRACE: rejected because bpp is not 24 or 32.\\n");
+            else if (fb->width < 320u || fb->height < 240u)
+                nova_serial_write("NOVA FB TRACE: rejected because dimensions are below 320x240.\\n");
+            nova_gfx_init(fb);
+        }
+    }
+    nova_serial_write(nova_gfx_ready() ?
+        "NOVA FB TRACE: framebuffer console initialized.\\n" :
+        "NOVA FB TRACE: framebuffer console remains unavailable.\\n");
 
     nova_interrupt_init();
 #if defined(NOVA_TEST_PAGE_FAULT)
@@ -1759,24 +1790,55 @@ void kernel_main(void) {
     int pmm_ready = 0;
     int pmm_probe_ok = 0;
     struct limine_hhdm_response *hhdm = hhdm_request.response;
-    if (hhdm != NULL && memory_map_request.response != NULL) {
+    nova_serial_write("NOVA BOOT TRACE: reached PMM initialization boundary.\\n");
+    if (hhdm == NULL) {
+        nova_serial_write("NOVA BOOT TRACE: Limine HHDM response is missing.\\n");
+    } else if (memory_map_request.response == NULL) {
+        nova_serial_write("NOVA BOOT TRACE: Limine memory-map response is missing.\\n");
+    } else {
+        nova_serial_write("NOVA BOOT TRACE: entering nova_pmm_init.\\n");
         pmm_ready = nova_pmm_init(memory_map_request.response, hhdm->offset);
+        nova_serial_write(pmm_ready ?
+            "NOVA BOOT TRACE: nova_pmm_init returned READY.\\n" :
+            "NOVA BOOT TRACE: nova_pmm_init returned NOT READY.\\n");
         if (pmm_ready) {
+            nova_serial_write("NOVA BOOT TRACE: requesting first PMM probe page.\\n");
             volatile uint8_t *probe = (volatile uint8_t *)nova_pmm_alloc_page();
-            if (probe != NULL &&
-                probe[0] == 0 &&
-                probe[NOVA_PAGE_SIZE - 1u] == 0) {
-                const int freed_once = nova_pmm_free_page((void *)probe);
-                const int double_free_rejected =
-                    !nova_pmm_free_page((void *)probe);
-                volatile uint8_t *reused =
-                    (volatile uint8_t *)nova_pmm_alloc_page();
-                pmm_probe_ok = freed_once &&
-                    double_free_rejected &&
-                    reused == probe &&
-                    reused != NULL &&
-                    reused[0] == 0 &&
-                    reused[NOVA_PAGE_SIZE - 1u] == 0;
+            nova_serial_write(probe != NULL ?
+                "NOVA BOOT TRACE: first PMM allocation returned non-null.\\n" :
+                "NOVA BOOT TRACE: first PMM allocation returned NULL.\\n");
+            if (probe != NULL) {
+                nova_serial_write("NOVA BOOT TRACE: checking zero-filled probe page.\\n");
+                if (probe[0] == 0 && probe[NOVA_PAGE_SIZE - 1u] == 0) {
+                    nova_serial_write("NOVA BOOT TRACE: zero-filled probe check passed.\\n");
+                    const int freed_once = nova_pmm_free_page((void *)probe);
+                    nova_serial_write(freed_once ?
+                        "NOVA BOOT TRACE: probe page freed.\\n" :
+                        "NOVA BOOT TRACE: probe page free failed.\\n");
+                    const int double_free_rejected =
+                        !nova_pmm_free_page((void *)probe);
+                    nova_serial_write(double_free_rejected ?
+                        "NOVA BOOT TRACE: double-free rejection passed.\\n" :
+                        "NOVA BOOT TRACE: double-free rejection failed.\\n");
+                    volatile uint8_t *reused =
+                        (volatile uint8_t *)nova_pmm_alloc_page();
+                    nova_serial_write(reused != NULL ?
+                        "NOVA BOOT TRACE: reused-page allocation returned non-null.\\n" :
+                        "NOVA BOOT TRACE: reused-page allocation returned NULL.\\n");
+                    if (reused != NULL) {
+                        nova_serial_write("NOVA BOOT TRACE: checking reused-page contents.\\n");
+                        pmm_probe_ok = freed_once &&
+                            double_free_rejected &&
+                            reused == probe &&
+                            reused[0] == 0 &&
+                            reused[NOVA_PAGE_SIZE - 1u] == 0;
+                        nova_serial_write(pmm_probe_ok ?
+                            "NOVA BOOT TRACE: complete PMM probe PASSED.\\n" :
+                            "NOVA BOOT TRACE: complete PMM probe FAILED.\\n");
+                    }
+                } else {
+                    nova_serial_write("NOVA BOOT TRACE: first PMM page was not zero-filled.\\n");
+                }
             }
         }
     }
