@@ -60,6 +60,35 @@ def send_key(sock, qcode, sequence):
     time.sleep(0.07)
 
 
+def wait_for_keyboard_stats(path, timeout):
+    """Wait until the entire multi-field serial status line has arrived.
+
+    The serial log may be read between successive console_write calls. Waiting
+    only for the prefix can observe a truncated line and make the regex fail
+    even though the shell command is still printing its response.
+    """
+    pattern = re.compile(
+        r"PS/2 keyboard: controller ready; IRQ1 enabled; IRQs received "
+        r"([0-9]+); queue overflows ([0-9]+); spurious IRQs ([0-9]+);"
+    )
+    deadline = time.monotonic() + timeout
+    contents = ""
+    while time.monotonic() < deadline:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                contents = handle.read()
+        except FileNotFoundError:
+            contents = ""
+        matches = pattern.findall(contents)
+        if matches:
+            return contents, matches[-1]
+        time.sleep(0.05)
+    tail = contents[-400:].replace("\\r", "\\\\r").replace("\\n", "\\\\n")
+    raise RuntimeError(
+        "Complete keyboard status line did not arrive; serial log tail: " + tail
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qmp", required=True)
@@ -102,18 +131,8 @@ def main():
             sequence += 1
         send_key(connection, "ret", sequence)
 
-    contents = wait_for_log(
-        args.log,
-        "PS/2 keyboard: controller ready; IRQ1 enabled; IRQs received",
-        args.timeout,
-    )
-    matches = re.findall(
-        r"PS/2 keyboard: controller ready; IRQ1 enabled; IRQs received ([0-9]+); queue overflows ([0-9]+)",
-        contents,
-    )
-    if not matches:
-        raise RuntimeError("Keyboard command response did not appear in serial output")
-    irq_count, overflow_count = map(int, matches[-1])
+    _contents, stats = wait_for_keyboard_stats(args.log, args.timeout)
+    irq_count, overflow_count, _spurious_count = map(int, stats)
     if irq_count < 8:
         raise RuntimeError("Too few keyboard IRQs reached the guest: " + str(irq_count))
     if overflow_count != 0:
