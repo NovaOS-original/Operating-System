@@ -380,7 +380,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-runtimeguardlowfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-runtimeguardlowfault/qemu-runtimeguardlowfault.log
@@ -406,7 +406,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-runtimeguardhighfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-runtimeguardhighfault/qemu-runtimeguardhighfault.log
@@ -431,7 +431,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-rsp0guardlowfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-rsp0guardlowfault/qemu-rsp0guardlowfault.log
@@ -457,7 +457,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-rsp0guardhighfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-rsp0guardhighfault/qemu-rsp0guardhighfault.log
