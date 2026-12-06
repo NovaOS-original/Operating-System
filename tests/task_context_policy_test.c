@@ -195,10 +195,123 @@ static void test_task_context_transitions(void) {
     assert(faulted.saved_frame == NULL);
 }
 
+
+static void test_context_round_robin_selection(void) {
+    _Alignas(16) struct nova_interrupt_frame frames[2];
+    struct nova_task_context contexts[2] = {{0}, {0}};
+    const uint64_t bottoms[2] = {
+        UINT64_C(0xfffffe0000001000),
+        UINT64_C(0xfffffe0000005000)
+    };
+    const uint64_t tops[2] = {
+        UINT64_C(0xfffffe0000003000),
+        UINT64_C(0xfffffe0000007000)
+    };
+    const uint64_t entries[2] = {
+        TEST_ENTRY, TEST_ENTRY + UINT64_C(0x1000)
+    };
+    const uint64_t user_stacks[2] = {
+        TEST_USER_STACK, TEST_USER_STACK + UINT64_C(0x1000)
+    };
+    const uint64_t roots[2] = {
+        TEST_CR3, UINT64_C(0x22345000)
+    };
+
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        assert(nova_task_context_initialize(
+            &contexts[i], &frames[i],
+            tops[i] - sizeof(struct nova_interrupt_frame),
+            roots[i], bottoms[i], tops[i], 100u + i,
+            entries[i], user_stacks[i]));
+    }
+
+    uint32_t cursor = 1u;
+    struct nova_task_context *selected = NULL;
+    assert(nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &selected));
+    assert(selected == &contexts[0]);
+    assert(selected->state == NOVA_PROCESS_RUNNING);
+    assert(cursor == 0u);
+    assert(selected->saved_frame == &frames[0]);
+    assert(selected->address_space_root == roots[0]);
+    assert(selected->kernel_stack_top == tops[0]);
+
+    /* Do not allow a second RUNNING task if yield capture was skipped. */
+    struct nova_task_context *rejected = NULL;
+    assert(!nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &rejected));
+    assert(rejected == NULL);
+    assert(contexts[0].state == NOVA_PROCESS_RUNNING);
+    assert(contexts[1].state == NOVA_PROCESS_READY);
+
+    /* Yielding task 0 allows task 1 to be selected next. */
+    frames[0].vector = 128u;
+    assert(nova_task_context_capture_yield(
+        &contexts[0], &frames[0],
+        tops[0] - sizeof(struct nova_interrupt_frame)));
+    assert(nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &selected));
+    assert(selected == &contexts[1]);
+    assert(cursor == 1u);
+
+    /* The second yield wraps selection back to task 0. */
+    frames[1].vector = 128u;
+    assert(nova_task_context_capture_yield(
+        &contexts[1], &frames[1],
+        tops[1] - sizeof(struct nova_interrupt_frame)));
+    assert(nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &selected));
+    assert(selected == &contexts[0]);
+    assert(cursor == 0u);
+
+    /* Invalid READY frames are skipped without mutating their descriptors. */
+    frames[0].vector = 128u;
+    assert(nova_task_context_capture_yield(
+        &contexts[0], &frames[0],
+        tops[0] - sizeof(struct nova_interrupt_frame)));
+    frames[1].rip = NOVA_VMM_USER_LIMIT;
+    const uint64_t unchanged_generation = contexts[1].generation;
+    assert(nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &selected));
+    assert(selected == &contexts[0]);
+    assert(contexts[1].state == NOVA_PROCESS_READY);
+    assert(contexts[1].generation == unchanged_generation);
+
+    /* Terminal descriptors cannot be selected; no READY valid frame remains. */
+    frames[0].vector = 128u;
+    assert(nova_task_context_capture_yield(
+        &contexts[0], &frames[0],
+        tops[0] - sizeof(struct nova_interrupt_frame)));
+    assert(nova_task_context_mark_running_at(
+        &contexts[0], tops[0] - sizeof(struct nova_interrupt_frame)));
+    assert(nova_task_context_mark_terminal_at(
+        &contexts[0], tops[0] - sizeof(struct nova_interrupt_frame),
+        NOVA_PROCESS_EXITED));
+    const uint32_t cursor_before_empty = cursor;
+    selected = &contexts[0];
+    assert(!nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &selected));
+    assert(selected == NULL);
+    assert(cursor == cursor_before_empty);
+    assert(contexts[0].state == NOVA_PROCESS_EXITED);
+    assert(contexts[1].state == NOVA_PROCESS_READY);
+
+    /* Invalid table inputs fail closed and clear the output pointer. */
+    selected = &contexts[0];
+    assert(!nova_task_context_schedule_next(
+        NULL, 2u, &cursor, &selected));
+    assert(selected == NULL);
+    cursor = 2u;
+    assert(!nova_task_context_schedule_next(
+        contexts, 2u, &cursor, &selected));
+    assert(selected == NULL);
+}
+
 int main(void) {
     test_initial_frame();
     test_initial_frame_rejections();
     test_task_context_transitions();
+    test_context_round_robin_selection();
 
     struct nova_interrupt_frame frame;
     struct nova_task_context context;

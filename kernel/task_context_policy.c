@@ -187,3 +187,53 @@ int nova_task_context_mark_terminal_at(
     context->state = terminal_state;
     return 1;
 }
+
+/*
+ * Pick a single validated READY context. This policy deliberately does not
+ * load CR3, update TSS.RSP0, or change the CPU stack; the interrupt path must
+ * perform those operations as one serialized handoff before returning a
+ * selected frame. Keeping selection separate makes its invariants host-testable.
+ */
+int nova_task_context_schedule_next(
+    struct nova_task_context *contexts, uint32_t capacity,
+    uint32_t *cursor, struct nova_task_context **selected_context) {
+    if (selected_context != NULL)
+        *selected_context = NULL;
+
+    if (contexts == NULL || cursor == NULL || selected_context == NULL ||
+        capacity == 0u || capacity > NOVA_PROCESS_POLICY_CAPACITY ||
+        *cursor >= capacity)
+        return 0;
+
+    /* A second RUNNING descriptor means the caller did not complete the
+       previous yield/terminal transition. Fail closed rather than overlap. */
+    for (uint32_t i = 0u; i < capacity; ++i) {
+        if (contexts[i].state == NOVA_PROCESS_RUNNING)
+            return 0;
+    }
+
+    for (uint32_t offset = 1u; offset <= capacity; ++offset) {
+        uint32_t index = *cursor + offset;
+        if (index >= capacity)
+            index -= capacity;
+
+        struct nova_task_context *candidate = &contexts[index];
+        if (candidate->state != NOVA_PROCESS_READY ||
+            candidate->kernel_stack_top <
+                sizeof(struct nova_interrupt_frame))
+            continue;
+
+        const uint64_t frame_address =
+            candidate->kernel_stack_top -
+            sizeof(struct nova_interrupt_frame);
+        if (!nova_task_context_validate_at(candidate, frame_address) ||
+            !nova_task_context_mark_running_at(candidate, frame_address))
+            continue;
+
+        *cursor = index;
+        *selected_context = candidate;
+        return 1;
+    }
+
+    return 0;
+}
