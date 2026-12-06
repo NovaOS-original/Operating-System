@@ -14,8 +14,25 @@
 
 #define LIMINE_COMMON_MAGIC 0xc7b1dd30df4c8b88, 0x0a82e883a194f07b
 
+#define LIMINE_FRAMEBUFFER_RGB 1u
+
+struct limine_video_mode {
+    uint64_t pitch;
+    uint64_t width;
+    uint64_t height;
+    uint16_t bpp;
+    uint8_t memory_model;
+    uint8_t red_mask_size;
+    uint8_t red_mask_shift;
+    uint8_t green_mask_size;
+    uint8_t green_mask_shift;
+    uint8_t blue_mask_size;
+    uint8_t blue_mask_shift;
+};
+
 struct limine_framebuffer {
-    uint64_t revision;
+    /* The framebuffer descriptor begins with address. The revision is stored
+       in limine_framebuffer_response, not in this structure. */
     void *address;
     uint64_t width;
     uint64_t height;
@@ -31,6 +48,11 @@ struct limine_framebuffer {
     uint8_t unused[7];
     uint64_t edid_size;
     void *edid;
+    /* Response revision 1. */
+    uint64_t mode_count;
+    struct limine_video_mode **modes;
+    /* Response revision 2. */
+    uint64_t upright_rotation;
 };
 
 struct limine_framebuffer_response {

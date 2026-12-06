@@ -48,6 +48,9 @@ struct nova_ioapic_summary {
     uint8_t controller_count;
     uint8_t ready;
     uint8_t status;
+    uint8_t expected_id;
+    uint8_t observed_id;
+    uint8_t id_mismatch_valid;
 };
 
 int nova_ioapic_validate_version(uint32_t version, uint16_t *entry_count);

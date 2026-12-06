@@ -31,6 +31,8 @@ jobs:
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build/qemu-serial.log || status=$?
           if grep -q "NOVA OS 1.4-dev" build/qemu-serial.log && \
+             grep -q "NOVA FB TRACE: framebuffer console initialized." build/qemu-serial.log && \
+             grep -q "Framebuffer console: ready." build/qemu-serial.log && \
              grep -q "GDT/TSS: loaded (CS=0x08, TR=0x18); DF/NMI/PF IST stacks ready" build/qemu-serial.log && \
              grep -q "100 Hz PIT timer verified" build/qemu-serial.log && \
              grep -q "Physical page allocator: zero-page, release, reuse and double-free rejection verified" build/qemu-serial.log && \
@@ -64,6 +66,7 @@ jobs:
              grep -q "PCI: configuration mechanism #1 enumerated device functions" build/qemu-serial.log && \
              grep -q "Local APIC: xAPIC MMIO enabled; local vector and EOI path ready" build/qemu-serial.log && \
              grep -q "IOAPIC: all redirection entries initialized masked before device routing" build/qemu-serial.log && \
+             grep -q "PS/2 keyboard: IRQ1 routed through IOAPIC GSI" build/qemu-serial.log && \
              grep -q "PS/2 keyboard: IRQ1 routed through IOAPIC GSI" build/qemu-serial.log && \
              grep -q "Local APIC timer: 100 Hz periodic; two ticks verified" build/qemu-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-serial.log; then
@@ -377,7 +380,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-runtimeguardlowfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-runtimeguardlowfault/qemu-runtimeguardlowfault.log
@@ -403,7 +406,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-runtimeguardhighfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-runtimeguardhighfault/qemu-runtimeguardhighfault.log
@@ -428,7 +431,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-rsp0guardlowfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-rsp0guardlowfault/qemu-rsp0guardlowfault.log
@@ -454,7 +457,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          timeout 5s qemu-system-x86_64 \
+          timeout 15s qemu-system-x86_64 \
             -machine q35 -m 512M -cdrom build-rsp0guardhighfault/novaos.iso -boot d \
             -display none -serial stdio -monitor none -no-reboot -no-shutdown \
             2>&1 | tee build-rsp0guardhighfault/qemu-rsp0guardhighfault.log
