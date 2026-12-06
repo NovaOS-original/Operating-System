@@ -108,3 +108,57 @@ int nova_process_policy_release(
     *handle = (struct nova_process_policy_handle){0};
     return 1;
 }
+
+int nova_process_policy_yield(
+    struct nova_process_policy_slot *slots, uint32_t capacity,
+    const struct nova_process_policy_handle *handle) {
+    if (!handle_valid(slots, capacity, handle))
+        return 0;
+
+    struct nova_process_policy_slot *slot = &slots[handle->slot];
+    if (slot->state != NOVA_PROCESS_RUNNING)
+        return 0;
+
+    slot->state = NOVA_PROCESS_READY;
+    return 1;
+}
+
+int nova_process_policy_schedule_next(
+    struct nova_process_policy_slot *slots, uint32_t capacity,
+    uint32_t *cursor, struct nova_process_policy_handle *next_handle) {
+    if (slots == NULL || capacity == 0u ||
+        capacity > NOVA_PROCESS_POLICY_CAPACITY ||
+        cursor == NULL || *cursor >= capacity ||
+        next_handle == NULL || next_handle->ready)
+        return 0;
+
+    /* This first implementation is single-CPU and cooperative: never select
+       another task while any slot is still RUNNING. */
+    for (uint32_t i = 0; i < capacity; ++i) {
+        if (slots[i].state == NOVA_PROCESS_RUNNING)
+            return 0;
+    }
+
+    uint32_t candidate = *cursor;
+    for (uint32_t scanned = 0; scanned < capacity; ++scanned) {
+        ++candidate;
+        if (candidate == capacity)
+            candidate = 0u;
+
+        if (slots[candidate].state != NOVA_PROCESS_READY)
+            continue;
+        if (slots[candidate].generation == 0u)
+            return 0;
+
+        slots[candidate].state = NOVA_PROCESS_RUNNING;
+        *next_handle = (struct nova_process_policy_handle){
+            .generation = slots[candidate].generation,
+            .slot = candidate,
+            .ready = 1u
+        };
+        *cursor = candidate;
+        return 1;
+    }
+
+    return 0;
+}
