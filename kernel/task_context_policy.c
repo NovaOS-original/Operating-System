@@ -141,3 +141,49 @@ int nova_task_context_initialize(
     *context = candidate;
     return 1;
 }
+
+int nova_task_context_mark_running_at(
+    struct nova_task_context *context, uint64_t frame_address) {
+    if (context == NULL || context->state != NOVA_PROCESS_READY ||
+        !nova_task_context_validate_at(context, frame_address))
+        return 0;
+
+    context->state = NOVA_PROCESS_RUNNING;
+    return 1;
+}
+
+int nova_task_context_capture_yield(
+    struct nova_task_context *context,
+    struct nova_interrupt_frame *frame,
+    uint64_t frame_address) {
+    if (context == NULL || frame == NULL ||
+        ((uintptr_t)frame & 0x0fu) != 0u ||
+        context->state != NOVA_PROCESS_RUNNING ||
+        frame->vector != 128u)
+        return 0;
+
+    struct nova_task_context candidate = *context;
+    candidate.saved_frame = frame;
+    candidate.state = NOVA_PROCESS_READY;
+    if (!nova_task_context_validate_at(&candidate, frame_address))
+        return 0;
+
+    context->saved_frame = frame;
+    context->state = NOVA_PROCESS_READY;
+    return 1;
+}
+
+int nova_task_context_mark_terminal_at(
+    struct nova_task_context *context, uint64_t frame_address,
+    enum nova_process_policy_state terminal_state) {
+    if (context == NULL || context->state != NOVA_PROCESS_RUNNING ||
+        (terminal_state != NOVA_PROCESS_EXITED &&
+         terminal_state != NOVA_PROCESS_FAULTED) ||
+        !nova_task_context_validate_at(context, frame_address))
+        return 0;
+
+    /* Terminal contexts must never be accidentally selected for IRETQ. */
+    context->saved_frame = NULL;
+    context->state = terminal_state;
+    return 1;
+}

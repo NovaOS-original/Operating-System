@@ -39,4 +39,19 @@ int nova_task_context_validate_at(
 /* Runtime wrapper using the actual saved-frame pointer. */
 int nova_task_context_validate(const struct nova_task_context *context);
 
+/* Transition a validated READY frame to RUNNING before returning to Ring 3. */
+int nova_task_context_mark_running_at(
+    struct nova_task_context *context, uint64_t frame_address);
+
+/* Save a voluntary int 0x80 yield frame and return the task to READY. */
+int nova_task_context_capture_yield(
+    struct nova_task_context *context,
+    struct nova_interrupt_frame *frame,
+    uint64_t frame_address);
+
+/* Mark the current RUNNING task terminal after validating its final frame. */
+int nova_task_context_mark_terminal_at(
+    struct nova_task_context *context, uint64_t frame_address,
+    enum nova_process_policy_state terminal_state);
+
 #endif
