@@ -2,6 +2,14 @@
 
 ## v1.4 — CPU, timer and keyboard interrupt foundation
 
+### Limine framebuffer ABI correction and QEMU verification
+
+The Limine framebuffer descriptor now follows the protocol layout: its first field is the framebuffer address, followed by width, height, pitch and pixel-format fields. The descriptor no longer incorrectly includes a leading revision field. Compile-time offset assertions protect the x86_64 ABI, and graphics initialization validates RGB mode, bytes-per-pixel, pitch, dimensions and channel masks before writing pixels.
+
+The standard QEMU BIOS boot log now confirms a 1024x768, 32-bpp framebuffer with a 4096-byte pitch and reports the framebuffer console ready. The same boot verifies that the ACPI MADT IOAPIC ID matches the hardware register, all redirection entries are initially masked, and the PS/2 keyboard IRQ1 route is installed. A mismatch remains a fail-closed error; diagnostics retain the MADT ID and hardware ID for investigation.
+
+CI explicitly requires the framebuffer-ready and IOAPIC initialization markers. The full QEMU pipeline passed BIOS and OVMF UEFI boots, keyboard IRQ injection, Ring-3 tests, NMI handling and guard/fault-injection checks. This is QEMU evidence; Oracle VirtualBox acceptance testing remains a separate step.
+
 NOVA OS currently boots a freestanding x86_64 kernel through Limine. The local APIC timer is calibrated against five 100 Hz PIT tick intervals and uses periodic mode on IDT vector 0x40. The legacy PIT/PIC timer remains active as the reference and fallback.
 
 The kernel installs a GDT, 64-bit TSS and 256-entry IDT. IST1 is assigned to double faults, IST2 to NMIs and IST3 to page faults. Fatal CPU exceptions are reported over COM1; page faults include CR2 and access-cause details.
