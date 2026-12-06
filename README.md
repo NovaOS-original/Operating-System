@@ -17,6 +17,10 @@ NOVA OS is an independent operating-system research project. Its current impleme
 
 The APIC timer is a local timer source. The keyboard is the first device interrupt routed through the IOAPIC; NOVA enables only IRQ1 and keeps all other device routes masked. The controller command byte is verified while the IOAPIC route is still masked, before route unmasking. QEMU CI verifies the keyboard path and the page-fault/double-fault IST handlers. The PIT remains active as the calibration reference and fallback. Mouse, storage, display, network and other device interrupts, PCIe ECAM, IPI/SMP, filesystems, USB, a general userspace runtime, application compatibility and desktop remain future work. QEMU now verifies a minimal CPL3 transition with a separate user code/stack mapping and a scalar-only exit syscall. The VMM now includes bounded multi-page user regions backed by separately allocated, zeroed managed frames, with overlap/range checks and region-wide reclamation verified in QEMU.
 
+## Task-context contract
+
+The x86_64 saved-frame layout and host-tested validation rules are documented in [docs/TASK-CONTEXT.md](docs/TASK-CONTEXT.md). This is a validation contract only; CPU context switching is not yet implemented.
+
 ## Build
 
 Install `make`, GCC/binutils, `curl`, `tar`, `xorriso` and QEMU.

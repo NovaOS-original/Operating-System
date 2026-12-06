@@ -1,0 +1,79 @@
+#include <stddef.h>
+#include <stdint.h>
+#include "nova/task_context.h"
+#include "nova/gdt.h"
+#include "nova/vmm.h"
+
+#define NOVA_TASK_PAGE_SIZE UINT64_C(4096)
+#define NOVA_TASK_KERNEL_CANONICAL_BASE UINT64_C(0xffff800000000000)
+#define NOVA_TASK_CR3_ADDRESS_MASK UINT64_C(0x000ffffffffff000)
+
+#define NOVA_RFLAGS_FIXED    (UINT64_C(1) << 1)
+#define NOVA_RFLAGS_IF       (UINT64_C(1) << 9)
+#define NOVA_RFLAGS_DF       (UINT64_C(1) << 10)
+#define NOVA_RFLAGS_IOPL     (UINT64_C(3) << 12)
+#define NOVA_RFLAGS_NT       (UINT64_C(1) << 14)
+#define NOVA_RFLAGS_VM       (UINT64_C(1) << 17)
+#define NOVA_RFLAGS_RESERVED ((UINT64_C(1) << 3) | (UINT64_C(1) << 5))
+#define NOVA_RFLAGS_FORBIDDEN \
+    (NOVA_RFLAGS_DF | NOVA_RFLAGS_IOPL | NOVA_RFLAGS_NT | \
+     NOVA_RFLAGS_VM | NOVA_RFLAGS_RESERVED)
+
+_Static_assert(sizeof(struct nova_interrupt_frame) == 22u * sizeof(uint64_t),
+               "Ring-3 interrupt return frame layout changed");
+
+static int root_valid(uint64_t root) {
+    return root != 0u &&
+           (root & (NOVA_TASK_PAGE_SIZE - 1u)) == 0u &&
+           (root & ~NOVA_TASK_CR3_ADDRESS_MASK) == 0u;
+}
+
+int nova_task_context_validate_at(
+    const struct nova_task_context *context, uint64_t frame_address) {
+    if (context == NULL || context->ready == 0u ||
+        context->saved_frame == NULL || context->generation == 0u ||
+        (context->state != NOVA_PROCESS_READY &&
+         context->state != NOVA_PROCESS_RUNNING) ||
+        !root_valid(context->address_space_root))
+        return 0;
+
+    const uint64_t bottom = context->kernel_stack_bottom;
+    const uint64_t top = context->kernel_stack_top;
+    const uint64_t frame_size = sizeof(struct nova_interrupt_frame);
+
+    if (bottom < NOVA_TASK_KERNEL_CANONICAL_BASE ||
+        top < NOVA_TASK_KERNEL_CANONICAL_BASE ||
+        bottom >= top ||
+        (bottom & (NOVA_TASK_PAGE_SIZE - 1u)) != 0u ||
+        (top & (NOVA_TASK_PAGE_SIZE - 1u)) != 0u ||
+        (top & 0x0fu) != 0u ||
+        top - bottom < frame_size ||
+        (frame_address & 0x0fu) != 0u ||
+        frame_address < bottom ||
+        frame_address > top - frame_size)
+        return 0;
+
+    const struct nova_interrupt_frame *frame = context->saved_frame;
+    if (frame->vector > 255u ||
+        frame->cs != NOVA_GDT_USER_CODE_SELECTOR ||
+        frame->user_ss != NOVA_GDT_USER_DATA_SELECTOR ||
+        frame->rip < NOVA_VMM_USER_BASE ||
+        frame->rip >= NOVA_VMM_USER_LIMIT ||
+        frame->user_rsp <= NOVA_VMM_USER_BASE ||
+        frame->user_rsp > NOVA_VMM_USER_LIMIT)
+        return 0;
+
+    if ((frame->rflags & NOVA_RFLAGS_FIXED) == 0u ||
+        (frame->rflags & NOVA_RFLAGS_IF) == 0u ||
+        (frame->rflags & NOVA_RFLAGS_FORBIDDEN) != 0u)
+        return 0;
+
+    return 1;
+}
+
+int nova_task_context_validate(const struct nova_task_context *context) {
+    if (context == NULL || context->saved_frame == NULL)
+        return 0;
+    return nova_task_context_validate_at(
+        context, (uint64_t)(uintptr_t)context->saved_frame);
+}

@@ -1,0 +1,81 @@
+# NOVA OS task-context contract (x86_64)
+
+This document defines the state that a future cooperative context switch must
+save and validate. It does not claim that register switching or concurrent
+Ring-3 execution is implemented yet.
+
+## Saved frame
+
+The common interrupt entry in `kernel/interrupts.S` pushes the general-purpose
+registers before calling `nova_interrupt_dispatch`. For an interrupt that
+originated in CPL3, `struct nova_interrupt_frame` is 22 64-bit words
+(176 bytes), in this order:
+
+| Offset | Field |
+| ---: | --- |
+| 0 | R15 |
+| 8 | R14 |
+| 16 | R13 |
+| 24 | R12 |
+| 32 | R11 |
+| 40 | R10 |
+| 48 | R9 |
+| 56 | R8 |
+| 64 | RSI |
+| 72 | RDI |
+| 80 | RBP |
+| 88 | RDX |
+| 96 | RCX |
+| 104 | RBX |
+| 112 | RAX |
+| 120 | Vector |
+| 128 | Error code |
+| 136 | RIP |
+| 144 | CS |
+| 152 | RFLAGS |
+| 160 | User RSP |
+| 168 | User SS |
+
+The first 15 words preserve all general-purpose registers, including the
+callee-saved SysV registers RBX, RBP and R12-R15. The IRET state contains the
+instruction pointer, privilege selector, flags, and user stack. The final two
+words are present for a privilege transition from CPL3 to CPL0.
+
+## Task metadata
+
+`struct nova_task_context` associates the saved frame with:
+
+- the address-space root that must be loaded before returning to the task;
+- the bottom and exclusive top of that task's private guarded kernel stack;
+- a non-zero generation used to reject stale task-slot reuse;
+- a READY or RUNNING lifecycle state.
+
+The private kernel stack top is also the value that must be installed in
+TSS.RSP0 before the task resumes in Ring 3. The frame remains on that task's
+own stack; a scheduler must not retain a pointer into a different task's
+kernel stack.
+
+## Validation policy
+
+The host-tested policy accepts a context only when:
+
+- the complete 176-byte frame fits inside a page-aligned, upper-half canonical
+  kernel stack and its start is 16-byte aligned;
+- the CR3 root is non-zero, page-aligned and within the supported 52-bit
+  physical-address field;
+- the saved selectors are the NOVA DPL3 code/data selectors;
+- RIP and RSP lie within the reserved user virtual aperture;
+- RFLAGS has its fixed bit and IF set, while IOPL, NT, VM, DF and reserved
+  flag bits are clear;
+- the context has a non-zero generation and is READY or RUNNING.
+
+This check is a policy guard, not a substitute for page-table permission
+checks. The scheduler must still validate that the saved RIP and user RSP are
+mapped with the correct user permissions in the context's address space.
+
+## Current limitation
+
+The existing interrupt dispatcher still returns through the interrupted
+frame and the current process smoke test still runs one task at a time.
+Per-task saved-frame switching, CR3/TSS.RSP0 handoff, yield/exit scheduling,
+stdin ownership, and two-task Ring-3 QEMU tests remain future work.
