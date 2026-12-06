@@ -133,35 +133,36 @@ static void fatal_exception(const struct nova_interrupt_frame *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
-void nova_interrupt_dispatch(struct nova_interrupt_frame *frame) {
+struct nova_interrupt_frame *nova_interrupt_dispatch(
+    struct nova_interrupt_frame *frame) {
     if (frame == NULL) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
     /* APIC spurious vector: do not send an EOI. */
-    if (frame->vector == 255u) return;
+    if (frame->vector == 255u) return frame;
 
     if (frame->vector == 128u) {
         nova_process_handle_syscall(frame);
-        return;
+        return frame;
     }
 
     if (frame->vector == 65u) {
         nova_keyboard_irq_handler();
         nova_lapic_eoi();
-        return;
+        return frame;
     }
 
     if (frame->vector == 64u) {
         ++apic_timer_tick_count;
         nova_lapic_eoi();
-        return;
+        return frame;
     }
 
     if (frame->vector < 32u || frame->vector >= 48u) {
         if ((frame->cs & 3u) == 3u &&
             nova_process_handle_user_exception(frame))
-            return;
+            return frame;
         fatal_exception(frame);
     }
 
@@ -173,6 +174,7 @@ void nova_interrupt_dispatch(struct nova_interrupt_frame *frame) {
     /* Acknowledge the interrupt controller; slave IRQs need both EOIs. */
     if (frame->vector >= 40u) outb(0xA0, 0x20);
     outb(0x20, 0x20);
+    return frame;
 }
 
 /*

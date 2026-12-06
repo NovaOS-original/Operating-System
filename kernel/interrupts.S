@@ -97,9 +97,14 @@ isr_common:
     movq %rsp, %r12
     andq $-16, %rsp
     call nova_interrupt_dispatch
-    movq %r12, %rsp
-    /* Restore data selectors for the interrupted privilege level. */
-    testb $3, 144(%r12)
+    /* A scheduler may return a different, fully prepared task frame. */
+    testq %rax, %rax
+    jnz 3f
+    movq %r12, %rax
+3:
+    movq %rax, %rsp
+    /* Restore data selectors for the selected return frame. */
+    testb $3, 144(%rsp)
     jz 1f
     movw $0x33, %ax
     jmp 2f
