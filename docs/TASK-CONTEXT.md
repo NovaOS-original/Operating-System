@@ -65,6 +65,14 @@ and the saved-frame pointer is cleared so a terminal task cannot be resumed.
 These are metadata transitions; they do not perform a CPU switch or reclaim
 resources.
 
+`nova_task_context_schedule_next` adds a bounded round-robin selector over
+validated READY context descriptors. It refuses to choose a second context while
+any descriptor remains RUNNING, skips malformed READY frames without changing
+them, and marks exactly one selected descriptor RUNNING. The caller must
+serialize this policy (the current design keeps interrupts disabled around
+scheduler-critical state). The selector returns metadata only: it does not load
+the selected CR3, update TSS.RSP0, or change the active kernel stack.
+
 ## Task metadata
 
 `struct nova_task_context` associates the saved frame with:
@@ -100,7 +108,8 @@ mapped with the correct user permissions in the context's address space.
 ## Current limitation
 
 The interrupt entry can now restore a dispatcher-selected frame, but all
-current dispatch paths still select the frame they received. The current
-process smoke test still runs one task at a time. Per-task saved-frame
-switching, CR3/TSS.RSP0 handoff, yield/exit scheduling, stdin ownership, and
-two-task Ring-3 QEMU tests remain future work.
+current dispatch paths still select the frame they received. The new round-robin
+selector is host-tested policy only and is not yet called by the interrupt
+dispatcher. The process smoke test still runs one task at a time. Per-task
+saved-frame switching, atomic CR3/TSS.RSP0 handoff, yield/exit scheduling,
+stdin ownership, and two-task Ring-3 QEMU tests remain future work.

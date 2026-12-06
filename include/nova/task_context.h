@@ -54,4 +54,11 @@ int nova_task_context_mark_terminal_at(
     struct nova_task_context *context, uint64_t frame_address,
     enum nova_process_policy_state terminal_state);
 
+/* Select the next valid READY context in bounded round-robin order.
+   The caller must serialize scheduler state (currently with interrupts off).
+   A RUNNING context anywhere in the table prevents a second task selection. */
+int nova_task_context_schedule_next(
+    struct nova_task_context *contexts, uint32_t capacity,
+    uint32_t *cursor, struct nova_task_context **selected_context);
+
 #endif
