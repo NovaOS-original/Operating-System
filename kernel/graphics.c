@@ -2,6 +2,16 @@
 #include <stdint.h>
 #include "nova/graphics.h"
 
+_Static_assert(sizeof(void *) == 8, "NOVA framebuffer ABI requires x86_64 pointers");
+_Static_assert(offsetof(struct limine_framebuffer, address) == 0,
+               "Limine framebuffer address must be the first field");
+_Static_assert(offsetof(struct limine_framebuffer, width) == 8,
+               "Limine framebuffer width offset mismatch");
+_Static_assert(offsetof(struct limine_framebuffer, pitch) == 24,
+               "Limine framebuffer pitch offset mismatch");
+_Static_assert(offsetof(struct limine_framebuffer, bpp) == 32,
+               "Limine framebuffer bpp offset mismatch");
+
 #define NOVA_MAX_COLUMNS 90
 #define NOVA_MAX_ROWS 24
 
@@ -152,7 +162,27 @@ int nova_gfx_ready(void) { return g_fb != NULL; }
 void nova_gfx_init(struct limine_framebuffer *framebuffer) {
     if (framebuffer == NULL || framebuffer->address == NULL ||
         (framebuffer->bpp != 24 && framebuffer->bpp != 32) ||
-        framebuffer->width < 320 || framebuffer->height < 240) return;
+        framebuffer->memory_model != LIMINE_FRAMEBUFFER_RGB ||
+        framebuffer->width < 320 || framebuffer->height < 240)
+        return;
+
+    const uint64_t bytes_per_pixel = (uint64_t)framebuffer->bpp / 8u;
+    if (framebuffer->width > UINT64_MAX / bytes_per_pixel ||
+        framebuffer->pitch < framebuffer->width * bytes_per_pixel ||
+        framebuffer->red_mask_size == 0u ||
+        framebuffer->green_mask_size == 0u ||
+        framebuffer->blue_mask_size == 0u ||
+        framebuffer->red_mask_size > 8u ||
+        framebuffer->green_mask_size > 8u ||
+        framebuffer->blue_mask_size > 8u ||
+        (uint16_t)framebuffer->red_mask_shift + framebuffer->red_mask_size >
+            framebuffer->bpp ||
+        (uint16_t)framebuffer->green_mask_shift + framebuffer->green_mask_size >
+            framebuffer->bpp ||
+        (uint16_t)framebuffer->blue_mask_shift + framebuffer->blue_mask_size >
+            framebuffer->bpp)
+        return;
+
     g_fb = framebuffer;
     g_scale = framebuffer->height >= 600 ? 2u : 1u;
     g_columns = (uint32_t)((framebuffer->width > 88 ? framebuffer->width - 88 : 1) / (6u * g_scale));
