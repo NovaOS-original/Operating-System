@@ -624,7 +624,7 @@ static struct nova_interrupt_frame *cooperative_finish_current(
             ++cooperative_fault_count;
             if (cooperative_active_index == 0u &&
                 status == NOVA_USER_TEST_FAULT_STATUS)
-                nova_serial_write("NOVA TASK A FAULT CONTAINED; SELECTING PEER\\n");
+                nova_serial_write("NOVA TASK A FAULT CONTAINED; SELECTING PEER\n");
         }
     }
     struct nova_task_context *next=NULL;
@@ -791,9 +791,9 @@ static int run_cooperative_two_task_test(uint64_t hhdm_offset) {
         passed = 0;
     cooperative_release_resources();
     if (passed)
-        nova_serial_write("NOVA COOPERATIVE SCHEDULER: contained one Ring-3 fault, resumed its peer, and reclaimed all task resources.\\n");
+        nova_serial_write("NOVA COOPERATIVE SCHEDULER: contained one Ring-3 fault, resumed its peer, and reclaimed all task resources.\n");
     else
-        nova_serial_write("NOVA COOPERATIVE SCHEDULER: task fault-isolation verification failed.\\n");
+        nova_serial_write("NOVA COOPERATIVE SCHEDULER: task fault-isolation verification failed.\n");
     if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
     return passed;
 }
