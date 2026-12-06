@@ -10,6 +10,7 @@
 #define NOVA_SYSCALL_WRITE  2u
 /* READ is non-blocking: it returns queued keyboard bytes or zero. */
 #define NOVA_SYSCALL_READ   3u
+#define NOVA_SYSCALL_YIELD  4u /* Voluntary cooperative task yield. */
 
 /* The first write implementation exposes only the serial-backed stdout sink. */
 #define NOVA_SYSCALL_FD_STDIN  0u

@@ -8,6 +8,8 @@
 #include "nova/syscall.h"
 #include "nova/keyboard.h"
 #include "nova/process_policy.h"
+#include "nova/task_context.h"
+#include "nova/kstack.h"
 
 #define NOVA_PAGE_SIZE 4096u
 #define NOVA_USER_TEST_CODE_BASE (NOVA_VMM_USER_BASE + UINT64_C(0x02000000))
@@ -22,6 +24,26 @@ static uint64_t next_process_generation = 1u;
 static struct nova_process_policy_handle active_process_handle;
 static volatile uint64_t user_last_fault_address;
 static volatile uint64_t user_last_fault_error_code;
+
+#define NOVA_COOPERATIVE_TASK_COUNT 2u
+#define NOVA_COOPERATIVE_TURN_COUNT 3u
+#define NOVA_COOPERATIVE_KERNEL_STACK_PAGES 4u
+static struct nova_task_context cooperative_contexts[NOVA_COOPERATIVE_TASK_COUNT];
+static struct nova_vmm_address_space cooperative_spaces[NOVA_COOPERATIVE_TASK_COUNT];
+static struct nova_vmm_user_region cooperative_code_regions[NOVA_COOPERATIVE_TASK_COUNT];
+static struct nova_vmm_user_region cooperative_stack_regions[NOVA_COOPERATIVE_TASK_COUNT];
+static struct nova_kernel_stack cooperative_kernel_stacks[NOVA_COOPERATIVE_TASK_COUNT];
+static volatile uint8_t cooperative_test_active;
+static uint32_t cooperative_active_index, cooperative_schedule_cursor;
+static uint32_t cooperative_write_count[NOVA_COOPERATIVE_TASK_COUNT];
+static uint32_t cooperative_yield_count[NOVA_COOPERATIVE_TASK_COUNT];
+static uint32_t cooperative_exit_count, cooperative_fault_count;
+static uint64_t cooperative_exit_status[NOVA_COOPERATIVE_TASK_COUNT];
+static uint64_t cooperative_saved_rsp0, cooperative_next_generation = 1u;
+static struct nova_interrupt_frame cooperative_kernel_return_frame __attribute__((aligned(16)));
+extern void nova_task_context_enter_frame(struct nova_interrupt_frame *frame);
+extern void nova_task_context_return_to_kernel(void);
+static struct nova_interrupt_frame *handle_cooperative_syscall(struct nova_interrupt_frame *frame);
 
 static int active_process_is_running(void) {
     enum nova_process_policy_state state = NOVA_PROCESS_FREE;
@@ -188,14 +210,17 @@ extern uint64_t nova_user_context_enter(uint64_t entry, uint64_t stack);
 extern __attribute__((noreturn)) void
 nova_user_context_exit(uint64_t status);
 
-void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
+struct nova_interrupt_frame *nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
     if (frame == NULL)
         for (;;) __asm__ volatile ("cli; hlt");
+
+    if (cooperative_test_active)
+        return handle_cooperative_syscall(frame);
 
     if (!user_context_active || !active_process_is_running() ||
         (frame->cs & 3u) != 3u) {
         frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS);
-        return;
+        return frame;
     }
 
     if (frame->rax == NOVA_SYSCALL_EXIT) {
@@ -206,15 +231,15 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
     if (frame->rax == NOVA_SYSCALL_READ) {
         if (frame->rdi != NOVA_SYSCALL_FD_STDIN) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EBADF);
-            return;
+            return frame;
         }
         if (frame->rdx > NOVA_SYSCALL_READ_MAX) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EINVAL);
-            return;
+            return frame;
         }
         if (frame->rdx == 0u) {
             frame->rax = 0u;
-            return;
+            return frame;
         }
 
         const size_t requested = (size_t)frame->rdx;
@@ -222,7 +247,7 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
             !nova_vmm_address_space_validate_user_range(
                 &active_user_space, frame->rsi, requested, 1)) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT);
-            return;
+            return frame;
         }
 
         /* Deliberately non-blocking: return whatever is queued right now. */
@@ -239,24 +264,24 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
             !nova_vmm_address_space_copy_to_user(
                 &active_user_space, frame->rsi, kernel_buffer, received)) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT);
-            return;
+            return frame;
         }
         frame->rax = received;
-        return;
+        return frame;
     }
 
     if (frame->rax == NOVA_SYSCALL_WRITE) {
         if (frame->rdi != NOVA_SYSCALL_FD_STDOUT) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EBADF);
-            return;
+            return frame;
         }
         if (frame->rdx > NOVA_SYSCALL_WRITE_MAX) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EINVAL);
-            return;
+            return frame;
         }
         if (frame->rdx == 0u) {
             frame->rax = 0u;
-            return;
+            return frame;
         }
 
         uint8_t kernel_buffer[NOVA_SYSCALL_WRITE_MAX + 1u];
@@ -265,12 +290,12 @@ void nova_process_handle_syscall(struct nova_interrupt_frame *frame) {
                 &active_user_space, kernel_buffer, frame->rsi,
                 (size_t)frame->rdx)) {
             frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT);
-            return;
+            return frame;
         }
         kernel_buffer[frame->rdx] = 0u;
         nova_serial_write((const char *)kernel_buffer);
         frame->rax = frame->rdx;
-        return;
+        return frame;
     }
 
     frame->rax = nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS);
@@ -520,6 +545,228 @@ cleanup:
     return passed;
 }
 
+
+static void cooperative_put_u32(uint8_t *p, size_t *o, uint32_t v) {
+    for (size_t i=0;i<sizeof(v);++i) p[(*o)++]=(uint8_t)(v>>(i*8u));
+}
+static void cooperative_put_u64(uint8_t *p, size_t *o, uint64_t v) {
+    for (size_t i=0;i<sizeof(v);++i) p[(*o)++]=(uint8_t)(v>>(i*8u));
+}
+static size_t build_cooperative_payload(uint8_t *out,size_t cap,uint32_t task) {
+    static const char *const a[NOVA_COOPERATIVE_TURN_COUNT]={"NOVA TASK A TURN 1\n","NOVA TASK A TURN 2\n","NOVA TASK A TURN 3\n"};
+    static const char *const b[NOVA_COOPERATIVE_TURN_COUNT]={"NOVA TASK B TURN 1\n","NOVA TASK B TURN 2\n","NOVA TASK B TURN 3\n"};
+    const char *const *messages=task==0u?a:b;
+    const size_t message_len=sizeof("NOVA TASK A TURN 1\n")-1u;
+    const size_t code_size=NOVA_COOPERATIVE_TURN_COUNT*34u+14u;
+    const size_t data_size=NOVA_COOPERATIVE_TURN_COUNT*message_len;
+    if(out==NULL||task>=NOVA_COOPERATIVE_TASK_COUNT||code_size>cap||
+       data_size>cap-code_size||code_size+data_size>NOVA_PAGE_SIZE) return 0u;
+    size_t o=0u,d=0u;
+    for(size_t turn=0;turn<NOVA_COOPERATIVE_TURN_COUNT;++turn) {
+        const uint64_t addr=NOVA_USER_TEST_CODE_BASE+(uint64_t)code_size+(uint64_t)d;
+        out[o++]=0xb8u; cooperative_put_u32(out,&o,NOVA_SYSCALL_WRITE);
+        out[o++]=0xbfu; cooperative_put_u32(out,&o,NOVA_SYSCALL_FD_STDOUT);
+        out[o++]=0x48u; out[o++]=0xbeu; cooperative_put_u64(out,&o,addr);
+        out[o++]=0xbau; cooperative_put_u32(out,&o,(uint32_t)message_len);
+        out[o++]=0xcdu; out[o++]=0x80u;
+        out[o++]=0xb8u; cooperative_put_u32(out,&o,NOVA_SYSCALL_YIELD);
+        out[o++]=0xcdu; out[o++]=0x80u;
+        for(size_t i=0;i<message_len;++i) out[code_size+d+i]=(uint8_t)messages[turn][i];
+        d+=message_len;
+    }
+    out[o++]=0xb8u; cooperative_put_u32(out,&o,NOVA_SYSCALL_EXIT);
+    out[o++]=0xbfu; cooperative_put_u32(out,&o,NOVA_USER_TEST_EXIT_STATUS);
+    out[o++]=0xcdu; out[o++]=0x80u; out[o++]=0x0fu; out[o++]=0x0bu;
+    return o==code_size?code_size+data_size:0u;
+}
+static void cooperative_halt(void){for(;;)__asm__ volatile("cli; hlt");}
+static int cooperative_switch_to(uint32_t i) {
+    if(i>=NOVA_COOPERATIVE_TASK_COUNT||!nova_task_context_validate(&cooperative_contexts[i])||
+       !cooperative_spaces[i].ready||!cooperative_kernel_stacks[i].ready) return 0;
+    if(!nova_gdt_update_rsp0_stack(cooperative_contexts[i].kernel_stack_top)||
+       !nova_vmm_address_space_activate(&cooperative_spaces[i])) return 0;
+    cooperative_active_index=i; active_user_space=cooperative_spaces[i]; return 1;
+}
+static struct nova_interrupt_frame *cooperative_finish_current(
+    struct nova_interrupt_frame *frame,enum nova_process_policy_state terminal,uint64_t status) {
+    if(!cooperative_test_active||frame==NULL||cooperative_active_index>=NOVA_COOPERATIVE_TASK_COUNT||
+       (frame->cs&3u)!=3u) cooperative_halt();
+    struct nova_task_context *current=&cooperative_contexts[cooperative_active_index];
+    const uint64_t frame_address=(uint64_t)(uintptr_t)frame;
+    if(terminal==NOVA_PROCESS_READY) {
+        frame->rax=0u;
+        if(!nova_task_context_capture_yield(current,frame,frame_address)) cooperative_halt();
+        ++cooperative_yield_count[cooperative_active_index];
+    } else {
+        if(!nova_task_context_mark_terminal_at(current,frame_address,terminal)) cooperative_halt();
+        if(terminal==NOVA_PROCESS_EXITED) {
+            cooperative_exit_status[cooperative_active_index]=status; ++cooperative_exit_count;
+        } else if(terminal==NOVA_PROCESS_FAULTED) ++cooperative_fault_count;
+    }
+    struct nova_task_context *next=NULL;
+    if(!nova_task_context_schedule_next(cooperative_contexts,NOVA_COOPERATIVE_TASK_COUNT,
+        &cooperative_schedule_cursor,&next)) {
+        cooperative_kernel_return_frame=(struct nova_interrupt_frame){0};
+        cooperative_kernel_return_frame.rip=(uint64_t)(uintptr_t)nova_task_context_return_to_kernel;
+        cooperative_kernel_return_frame.cs=0x08u;
+        cooperative_kernel_return_frame.rflags=0x002u;
+        if(!nova_vmm_address_space_activate_kernel()||
+           !nova_gdt_update_rsp0_stack(cooperative_saved_rsp0)) cooperative_halt();
+        cooperative_active_index=UINT32_MAX;
+        active_user_space=(struct nova_vmm_address_space){0};
+        return &cooperative_kernel_return_frame;
+    }
+    const uintptr_t ptr=(uintptr_t)next, begin=(uintptr_t)&cooperative_contexts[0];
+    const uintptr_t end=(uintptr_t)&cooperative_contexts[NOVA_COOPERATIVE_TASK_COUNT];
+    if(ptr<begin||ptr>=end||(ptr-begin)%sizeof(cooperative_contexts[0])!=0u) cooperative_halt();
+    const uint32_t ni=(uint32_t)((ptr-begin)/sizeof(cooperative_contexts[0]));
+    if(!cooperative_switch_to(ni)) cooperative_halt();
+    return next->saved_frame;
+}
+static struct nova_interrupt_frame *handle_cooperative_syscall(struct nova_interrupt_frame *frame) {
+    if(frame==NULL||!cooperative_test_active||cooperative_active_index>=NOVA_COOPERATIVE_TASK_COUNT||
+       (frame->cs&3u)!=3u||cooperative_contexts[cooperative_active_index].state!=NOVA_PROCESS_RUNNING)
+        cooperative_halt();
+    if(frame->rax==NOVA_SYSCALL_YIELD)
+        return cooperative_finish_current(frame,NOVA_PROCESS_READY,0u);
+    if(frame->rax==NOVA_SYSCALL_EXIT)
+        return cooperative_finish_current(frame,NOVA_PROCESS_EXITED,frame->rdi);
+    if(frame->rax==NOVA_SYSCALL_WRITE) {
+        if(frame->rdi!=NOVA_SYSCALL_FD_STDOUT) {frame->rax=nova_syscall_error(NOVA_SYSCALL_ERRNO_EBADF);return frame;}
+        if(frame->rdx>NOVA_SYSCALL_WRITE_MAX) {frame->rax=nova_syscall_error(NOVA_SYSCALL_ERRNO_EINVAL);return frame;}
+        if(frame->rdx==0u){frame->rax=0u;return frame;}
+        uint8_t buf[NOVA_SYSCALL_WRITE_MAX+1u];
+        if(!active_user_space.ready||!nova_vmm_address_space_copy_from_user(
+            &active_user_space,buf,frame->rsi,(size_t)frame->rdx)) {
+            frame->rax=nova_syscall_error(NOVA_SYSCALL_ERRNO_EFAULT); return frame;
+        }
+        buf[frame->rdx]=0u; nova_serial_write((const char *)buf);
+        frame->rax=frame->rdx; ++cooperative_write_count[cooperative_active_index]; return frame;
+    }
+    if(frame->rax==NOVA_SYSCALL_READ) {
+        frame->rax=nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS); return frame;
+    }
+    frame->rax=nova_syscall_error(NOVA_SYSCALL_ERRNO_ENOSYS); return frame;
+}
+struct nova_interrupt_frame *nova_process_handle_cooperative_exception(
+    const struct nova_interrupt_frame *frame) {
+    if(!cooperative_test_active||frame==NULL||(frame->cs&3u)!=3u||
+       cooperative_active_index>=NOVA_COOPERATIVE_TASK_COUNT) return NULL;
+    if(frame->vector==6u)
+        return cooperative_finish_current((struct nova_interrupt_frame *)(uintptr_t)frame,
+            NOVA_PROCESS_FAULTED,NOVA_USER_TEST_FAULT_STATUS);
+    if(frame->vector==14u&&(frame->error_code&(1u<<2))!=0u) {
+        uint64_t cr2=0u; __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
+        user_last_fault_address=cr2; user_last_fault_error_code=frame->error_code;
+        return cooperative_finish_current((struct nova_interrupt_frame *)(uintptr_t)frame,
+            NOVA_PROCESS_FAULTED,NOVA_USER_TEST_PAGEFAULT_STATUS);
+    }
+    return NULL;
+}
+static void cooperative_release_resources(void) {
+    for(uint32_t i=0;i<NOVA_COOPERATIVE_TASK_COUNT;++i) {
+        if(cooperative_code_regions[i].ready&&!nova_vmm_address_space_free_region(
+            &cooperative_spaces[i],&cooperative_code_regions[i])) cooperative_halt();
+        if(cooperative_stack_regions[i].ready&&!nova_vmm_address_space_free_region(
+            &cooperative_spaces[i],&cooperative_stack_regions[i])) cooperative_halt();
+        if(cooperative_spaces[i].ready&&!nova_vmm_address_space_destroy(&cooperative_spaces[i])) cooperative_halt();
+        if(cooperative_kernel_stacks[i].ready&&!nova_kstack_free(&cooperative_kernel_stacks[i])) cooperative_halt();
+        cooperative_contexts[i]=(struct nova_task_context){0};
+    }
+}
+static int run_cooperative_two_task_test(uint64_t hhdm_offset) {
+    uint8_t payload[NOVA_PAGE_SIZE]; uint64_t saved_flags=0u; int setup_ok=1;
+    uint64_t code_phys[NOVA_COOPERATIVE_TASK_COUNT]={0u,0u};
+    uint64_t stack_phys[NOVA_COOPERATIVE_TASK_COUNT]={0u,0u};
+    if(hhdm_offset==0u||cooperative_test_active||
+       !nova_gdt_get_rsp0_stack(&cooperative_saved_rsp0)) return 0;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(saved_flags)::"memory");
+    for(uint32_t i=0;i<NOVA_COOPERATIVE_TASK_COUNT;++i) {
+        cooperative_contexts[i]=(struct nova_task_context){0};
+        cooperative_spaces[i]=(struct nova_vmm_address_space){0};
+        cooperative_code_regions[i]=(struct nova_vmm_user_region){0};
+        cooperative_stack_regions[i]=(struct nova_vmm_user_region){0};
+        cooperative_kernel_stacks[i]=(struct nova_kernel_stack){0};
+        cooperative_write_count[i]=0u; cooperative_yield_count[i]=0u;
+        cooperative_exit_status[i]=UINT64_MAX;
+        const size_t n=build_cooperative_payload(payload,sizeof(payload),i);
+        if(n==0u||!nova_vmm_address_space_create(&cooperative_spaces[i])||
+           !nova_vmm_address_space_alloc_region(&cooperative_spaces[i],NOVA_USER_TEST_CODE_BASE,1u,
+             NOVA_VMM_USER|NOVA_VMM_EXECUTE,&cooperative_code_regions[i])||
+           !nova_vmm_address_space_alloc_region(&cooperative_spaces[i],NOVA_USER_TEST_STACK_BASE,2u,
+             NOVA_VMM_USER|NOVA_VMM_WRITE,&cooperative_stack_regions[i])||
+           !nova_kstack_alloc(NOVA_COOPERATIVE_KERNEL_STACK_PAGES,&cooperative_kernel_stacks[i])) {
+            setup_ok=0; break;
+        }
+        uint64_t code_flags=0u;
+        if(!nova_vmm_address_space_translate(&cooperative_spaces[i],NOVA_USER_TEST_CODE_BASE,
+             &code_phys[i],&code_flags)||
+           !nova_vmm_address_space_translate(&cooperative_spaces[i],NOVA_USER_TEST_STACK_BASE,
+             &stack_phys[i],NULL)||code_phys[i]==0u||stack_phys[i]==0u||
+           code_phys[i]>UINT64_MAX-hhdm_offset||
+           (code_flags&(NOVA_VMM_USER|NOVA_VMM_EXECUTE))!=(NOVA_VMM_USER|NOVA_VMM_EXECUTE)||
+           (code_flags&NOVA_VMM_WRITE)!=0u) {setup_ok=0;break;}
+        volatile uint8_t *dest=(volatile uint8_t *)(uintptr_t)(hhdm_offset+code_phys[i]);
+        for(size_t j=0;j<n;++j) dest[j]=payload[j];
+        const uint64_t fa=cooperative_kernel_stacks[i].top-sizeof(struct nova_interrupt_frame);
+        struct nova_interrupt_frame *initial=(struct nova_interrupt_frame *)(uintptr_t)fa;
+        if(cooperative_next_generation==0u||cooperative_next_generation==UINT64_MAX||
+           !nova_task_context_initialize(&cooperative_contexts[i],initial,fa,
+             cooperative_spaces[i].root_physical,cooperative_kernel_stacks[i].bottom,
+             cooperative_kernel_stacks[i].top,cooperative_next_generation++,
+             NOVA_USER_TEST_CODE_BASE,NOVA_USER_TEST_STACK_BASE+2u*NOVA_PAGE_SIZE-16u)) {
+            setup_ok=0;break;
+        }
+    }
+    if(setup_ok&&(cooperative_spaces[0].root_physical==cooperative_spaces[1].root_physical||
+       code_phys[0]==code_phys[1]||stack_phys[0]==stack_phys[1])) setup_ok=0;
+    if(!setup_ok) {
+        (void)nova_vmm_address_space_activate_kernel(); cooperative_release_resources();
+        if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
+        return 0;
+    }
+    cooperative_schedule_cursor=NOVA_COOPERATIVE_TASK_COUNT-1u;
+    cooperative_active_index=UINT32_MAX; cooperative_exit_count=0u; cooperative_fault_count=0u;
+    user_last_fault_address=0u; user_last_fault_error_code=0u;
+    struct nova_task_context *first=NULL;
+    if(!nova_task_context_schedule_next(cooperative_contexts,NOVA_COOPERATIVE_TASK_COUNT,
+        &cooperative_schedule_cursor,&first)) {
+        cooperative_release_resources();
+        if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
+        return 0;
+    }
+    cooperative_test_active=1u;
+    const uintptr_t begin=(uintptr_t)&cooperative_contexts[0], selected=(uintptr_t)first;
+    if(selected<begin||selected>=(uintptr_t)&cooperative_contexts[NOVA_COOPERATIVE_TASK_COUNT]||
+       (selected-begin)%sizeof(cooperative_contexts[0])!=0u) {
+        cooperative_test_active=0u; cooperative_release_resources();
+        if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
+        return 0;
+    }
+    cooperative_active_index=(uint32_t)((selected-begin)/sizeof(cooperative_contexts[0]));
+    if(!cooperative_switch_to(cooperative_active_index)) {
+        cooperative_test_active=0u; (void)nova_vmm_address_space_activate_kernel();
+        (void)nova_gdt_update_rsp0_stack(cooperative_saved_rsp0); cooperative_release_resources();
+        if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
+        return 0;
+    }
+    nova_serial_write("NOVA COOPERATIVE SCHEDULER: starting two isolated Ring-3 tasks.\n");
+    nova_task_context_enter_frame(first->saved_frame);
+    cooperative_test_active=0u; cooperative_active_index=UINT32_MAX;
+    active_user_space=(struct nova_vmm_address_space){0};
+    int passed=cooperative_exit_count==NOVA_COOPERATIVE_TASK_COUNT&&cooperative_fault_count==0u;
+    for(uint32_t i=0;i<NOVA_COOPERATIVE_TASK_COUNT;++i) {
+        if(cooperative_contexts[i].state!=NOVA_PROCESS_EXITED||
+           cooperative_write_count[i]!=NOVA_COOPERATIVE_TURN_COUNT||
+           cooperative_yield_count[i]!=NOVA_COOPERATIVE_TURN_COUNT||
+           cooperative_exit_status[i]!=NOVA_USER_TEST_EXIT_STATUS) passed=0;
+    }
+    cooperative_release_resources();
+    if(passed) nova_serial_write("NOVA COOPERATIVE SCHEDULER: two tasks alternated six yields, switched CR3 and TSS.RSP0, and exited cleanly.\n");
+    else nova_serial_write("NOVA COOPERATIVE SCHEDULER: two-task verification failed.\n");
+    if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
+    return passed;
+}
 int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
     uint8_t write_payload[128] = {0};
     uint8_t read_payload[256] = {0};
@@ -530,26 +777,21 @@ int nova_process_run_user_mode_smoke_test(uint64_t hhdm_offset) {
     if (write_payload_size == 0u || read_payload_size == 0u)
         return 0;
 
-    return run_user_payload(hhdm_offset, user_test_syscall_code,
-                            sizeof(user_test_syscall_code),
-                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u, NOVA_PROCESS_EXITED) &&
-           run_user_payload(hhdm_offset, write_payload, write_payload_size,
-                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u,
-                            NOVA_PROCESS_EXITED) &&
-           run_user_payload(hhdm_offset, read_payload, read_payload_size,
-                            NOVA_USER_TEST_EXIT_STATUS, 0u, 0u,
-                            NOVA_PROCESS_EXITED) &&
-           run_user_payload(hhdm_offset, user_test_fault_code,
-                            sizeof(user_test_fault_code),
-                            NOVA_USER_TEST_FAULT_STATUS, 0u, 0u, NOVA_PROCESS_FAULTED) &&
-           run_user_payload(hhdm_offset, user_test_pagefault_code,
-                            sizeof(user_test_pagefault_code),
-                            NOVA_USER_TEST_PAGEFAULT_STATUS,
-                            NOVA_USER_TEST_UNMAPPED_ADDRESS, 0x04u,
-                            NOVA_PROCESS_FAULTED) &&
-           run_user_payload(hhdm_offset, user_test_protection_fault_code,
-                            sizeof(user_test_protection_fault_code),
-                            NOVA_USER_TEST_PAGEFAULT_STATUS,
-                            NOVA_USER_TEST_CODE_BASE, 0x07u,
-                            NOVA_PROCESS_FAULTED);
+    const int sequential_tests_passed =
+        run_user_payload(hhdm_offset, user_test_syscall_code,
+                         sizeof(user_test_syscall_code), NOVA_USER_TEST_EXIT_STATUS,
+                         0u, 0u, NOVA_PROCESS_EXITED) &&
+        run_user_payload(hhdm_offset, write_payload, write_payload_size,
+                         NOVA_USER_TEST_EXIT_STATUS, 0u, 0u, NOVA_PROCESS_EXITED) &&
+        run_user_payload(hhdm_offset, read_payload, read_payload_size,
+                         NOVA_USER_TEST_EXIT_STATUS, 0u, 0u, NOVA_PROCESS_EXITED) &&
+        run_user_payload(hhdm_offset, user_test_fault_code, sizeof(user_test_fault_code),
+                         NOVA_USER_TEST_FAULT_STATUS, 0u, 0u, NOVA_PROCESS_FAULTED) &&
+        run_user_payload(hhdm_offset, user_test_pagefault_code, sizeof(user_test_pagefault_code),
+                         NOVA_USER_TEST_PAGEFAULT_STATUS, NOVA_USER_TEST_UNMAPPED_ADDRESS,
+                         0x04u, NOVA_PROCESS_FAULTED) &&
+        run_user_payload(hhdm_offset, user_test_protection_fault_code,
+                         sizeof(user_test_protection_fault_code), NOVA_USER_TEST_PAGEFAULT_STATUS,
+                         NOVA_USER_TEST_CODE_BASE, 0x07u, NOVA_PROCESS_FAULTED);
+    return sequential_tests_passed && run_cooperative_two_task_test(hhdm_offset);
 }

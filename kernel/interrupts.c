@@ -142,10 +142,8 @@ struct nova_interrupt_frame *nova_interrupt_dispatch(
     /* APIC spurious vector: do not send an EOI. */
     if (frame->vector == 255u) return frame;
 
-    if (frame->vector == 128u) {
-        nova_process_handle_syscall(frame);
-        return frame;
-    }
+    if (frame->vector == 128u)
+        return nova_process_handle_syscall(frame);
 
     if (frame->vector == 65u) {
         nova_keyboard_irq_handler();
@@ -160,9 +158,14 @@ struct nova_interrupt_frame *nova_interrupt_dispatch(
     }
 
     if (frame->vector < 32u || frame->vector >= 48u) {
-        if ((frame->cs & 3u) == 3u &&
-            nova_process_handle_user_exception(frame))
-            return frame;
+        if ((frame->cs & 3u) == 3u) {
+            struct nova_interrupt_frame *selected =
+                nova_process_handle_cooperative_exception(frame);
+            if (selected != NULL)
+                return selected;
+            if (nova_process_handle_user_exception(frame))
+                return frame;
+        }
         fatal_exception(frame);
     }
 

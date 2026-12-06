@@ -46,6 +46,13 @@ jobs:
              grep -q "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, cross-address-space isolation and region-wide reclaim verified" build/qemu-serial.log && \
              grep -q "Virtual-memory manager: cloned kernel root, shared supervisor mappings, CR3 switch/restore and root reclamation verified" build/qemu-serial.log && \
              grep -q "Process manager: CPL3 read/write/exit, user faults and generation-checked task lifecycle verified" build/qemu-serial.log && \
+             grep -q "NOVA TASK A TURN 1" build/qemu-serial.log && \
+             grep -q "NOVA TASK B TURN 1" build/qemu-serial.log && \
+             grep -q "NOVA TASK A TURN 2" build/qemu-serial.log && \
+             grep -q "NOVA TASK B TURN 2" build/qemu-serial.log && \
+             grep -q "NOVA TASK A TURN 3" build/qemu-serial.log && \
+             grep -q "NOVA TASK B TURN 3" build/qemu-serial.log && \
+             grep -q "NOVA COOPERATIVE SCHEDULER: two tasks alternated six yields, switched CR3 and TSS.RSP0, and exited cleanly" build/qemu-serial.log && \
              grep -q "NOVA USER READ BYTE: " build/qemu-serial.log && \
              grep -q "NOVA USER WRITE SYSCALL VERIFIED" build/qemu-serial.log && \
              grep -q "Kernel heap: alignment, coalescing, growth, reuse and invalid/double-free checks verified" build/qemu-serial.log && \
@@ -68,6 +75,26 @@ jobs:
             exit 1
           fi
 
+
+
+
+      - name: Verify cooperative scheduler alternation order
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          log = Path("build/qemu-serial.log").read_text(errors="replace")
+          expected = [
+              "NOVA TASK A TURN 1", "NOVA TASK B TURN 1",
+              "NOVA TASK A TURN 2", "NOVA TASK B TURN 2",
+              "NOVA TASK A TURN 3", "NOVA TASK B TURN 3",
+              "NOVA COOPERATIVE SCHEDULER: two tasks alternated six yields, switched CR3 and TSS.RSP0, and exited cleanly."
+          ]
+          found = [log.find(marker) for marker in expected]
+          if any(position < 0 for position in found) or found != sorted(found):
+              raise SystemExit("Expected A/B scheduler alternation was not observed.")
+          print("Two Ring-3 tasks alternated in the expected A/B order.")
+          PY
 
       - name: UEFI boot through OVMF firmware
         shell: bash
@@ -101,6 +128,7 @@ jobs:
              grep -q "Virtual-memory manager: new kernel PML4 mappings, shared permission updates and final unmap propagated to live clones" build/qemu-uefi-serial.log && \
              grep -q "Virtual-memory manager: bounded multi-page user regions, overlap/range rejection, cross-address-space isolation and region-wide reclaim verified" build/qemu-uefi-serial.log && \
              grep -q "Process manager: CPL3 read/write/exit, user faults and generation-checked task lifecycle verified" build/qemu-uefi-serial.log && \
+             grep -q "NOVA COOPERATIVE SCHEDULER: two tasks alternated six yields, switched CR3 and TSS.RSP0, and exited cleanly" build/qemu-uefi-serial.log && \
              grep -q "NOVA USER READ BYTE: " build/qemu-uefi-serial.log && \
              grep -q "NOVA USER WRITE SYSCALL VERIFIED" build/qemu-uefi-serial.log && \
              grep -q "Type HELP to see the available commands" build/qemu-uefi-serial.log; then
