@@ -1,8 +1,8 @@
 # NOVA OS task-context contract (x86_64)
 
-This document defines the state that a future cooperative context switch must
-save and validate. It does not claim that register switching or concurrent
-Ring-3 execution is implemented yet.
+This document describes the x86_64 saved-frame contract and the current
+single-CPU cooperative two-task runtime. It distinguishes host-tested policy
+checks from the hardware context handoff exercised under QEMU.
 
 ## Saved frame
 
@@ -110,19 +110,24 @@ mapped with the correct user permissions in the context's address space.
 
 ## Runtime test and remaining limitations
 
-The kernel now runs two separate Ring-3 test tasks in deterministic
+The kernel runs two separate Ring-3 test tasks in deterministic
 round-robin order. Each task owns a distinct cloned user address space and a
 separate guarded supervisor kernel stack. The DPL3 `int 0x80` yield syscall
 captures the current frame, changes the task back to READY, selects the next
 validated frame, updates TSS.RSP0 and activates the next registered CR3 before
-the common ISR epilogue restores it. Task exit is terminal and the test
-returns to its suspended kernel caller only after both tasks have exited.
-Kernel-stack and user-region resources are reclaimed after the scheduler has
-returned to the kernel root.
+the common ISR epilogue restores it.
 
-This test is cooperative, single-CPU and deterministic. It does not implement
-preemption, SMP, per-CPU scheduler state, blocking waits, independently owned
-stdin queues, general process loading, filesystem-backed applications,
-dynamic linking, or production-grade fault isolation. The cooperative QEMU
-test exercises stdout, yield, CR3/TSS.RSP0 switching and clean task exit. User
-fault containment for the multi-task case remains a follow-up validation target.
+The QEMU fault-isolation regression makes task A write one marker and yield,
+then deliberately execute `UD2` when it is resumed. The exception path marks
+A as FAULTED and schedules task B again. Task B completes its remaining turns
+and exits normally. The test checks the expected output order, one FAULTED
+task, one EXITED task, their individual syscall/yield counts and terminal
+statuses. It then returns to the kernel root and reclaims both user regions,
+address spaces and guarded kernel stacks before printing the success marker.
+
+This is a cooperative, single-CPU test. It does not implement preemption,
+SMP, per-CPU scheduler state, blocking waits, independently owned stdin queues,
+general process loading, filesystem-backed applications, dynamic linking or
+production-grade fault isolation. The injected `#UD` case is explicitly
+tested; it is not evidence that every user exception or arbitrary malicious
+process behavior is safely contained.

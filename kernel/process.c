@@ -554,31 +554,48 @@ static void cooperative_put_u64(uint8_t *p, size_t *o, uint64_t v) {
     for (size_t i=0;i<sizeof(v);++i) p[(*o)++]=(uint8_t)(v>>(i*8u));
 }
 static size_t build_cooperative_payload(uint8_t *out,size_t cap,uint32_t task) {
-    static const char *const a[NOVA_COOPERATIVE_TURN_COUNT]={"NOVA TASK A TURN 1\n","NOVA TASK A TURN 2\n","NOVA TASK A TURN 3\n"};
-    static const char *const b[NOVA_COOPERATIVE_TURN_COUNT]={"NOVA TASK B TURN 1\n","NOVA TASK B TURN 2\n","NOVA TASK B TURN 3\n"};
-    const char *const *messages=task==0u?a:b;
-    const size_t message_len=sizeof("NOVA TASK A TURN 1\n")-1u;
-    const size_t code_size=NOVA_COOPERATIVE_TURN_COUNT*34u+14u;
-    const size_t data_size=NOVA_COOPERATIVE_TURN_COUNT*message_len;
-    if(out==NULL||task>=NOVA_COOPERATIVE_TASK_COUNT||code_size>cap||
-       data_size>cap-code_size||code_size+data_size>NOVA_PAGE_SIZE) return 0u;
-    size_t o=0u,d=0u;
-    for(size_t turn=0;turn<NOVA_COOPERATIVE_TURN_COUNT;++turn) {
-        const uint64_t addr=NOVA_USER_TEST_CODE_BASE+(uint64_t)code_size+(uint64_t)d;
-        out[o++]=0xb8u; cooperative_put_u32(out,&o,NOVA_SYSCALL_WRITE);
-        out[o++]=0xbfu; cooperative_put_u32(out,&o,NOVA_SYSCALL_FD_STDOUT);
-        out[o++]=0x48u; out[o++]=0xbeu; cooperative_put_u64(out,&o,addr);
-        out[o++]=0xbau; cooperative_put_u32(out,&o,(uint32_t)message_len);
-        out[o++]=0xcdu; out[o++]=0x80u;
-        out[o++]=0xb8u; cooperative_put_u32(out,&o,NOVA_SYSCALL_YIELD);
-        out[o++]=0xcdu; out[o++]=0x80u;
-        for(size_t i=0;i<message_len;++i) out[code_size+d+i]=(uint8_t)messages[turn][i];
-        d+=message_len;
+    static const char *const a[] = {"NOVA TASK A TURN 1\n"};
+    static const char *const b[NOVA_COOPERATIVE_TURN_COUNT] = {
+        "NOVA TASK B TURN 1\n", "NOVA TASK B TURN 2\n", "NOVA TASK B TURN 3\n"
+    };
+    const uint32_t turn_count = task == 0u ? 1u : NOVA_COOPERATIVE_TURN_COUNT;
+    const char *const *messages = task == 0u ? a : b;
+    const size_t message_len = sizeof("NOVA TASK A TURN 1\n") - 1u;
+    const size_t terminal_code_size = task == 0u ? 2u : 14u;
+    const size_t code_size = (size_t)turn_count * 34u + terminal_code_size;
+    const size_t data_size = (size_t)turn_count * message_len;
+    if (out == NULL || task >= NOVA_COOPERATIVE_TASK_COUNT ||
+        code_size > cap || data_size > cap - code_size ||
+        code_size + data_size > NOVA_PAGE_SIZE)
+        return 0u;
+
+    size_t o = 0u, d = 0u;
+    for (size_t turn = 0u; turn < turn_count; ++turn) {
+        const uint64_t address = NOVA_USER_TEST_CODE_BASE +
+            (uint64_t)code_size + (uint64_t)d;
+        out[o++] = 0xb8u; cooperative_put_u32(out, &o, NOVA_SYSCALL_WRITE);
+        out[o++] = 0xbfu; cooperative_put_u32(out, &o, NOVA_SYSCALL_FD_STDOUT);
+        out[o++] = 0x48u; out[o++] = 0xbeu;
+        cooperative_put_u64(out, &o, address);
+        out[o++] = 0xbau; cooperative_put_u32(out, &o, (uint32_t)message_len);
+        out[o++] = 0xcdu; out[o++] = 0x80u;
+        out[o++] = 0xb8u; cooperative_put_u32(out, &o, NOVA_SYSCALL_YIELD);
+        out[o++] = 0xcdu; out[o++] = 0x80u;
+        for (size_t i = 0u; i < message_len; ++i)
+            out[code_size + d + i] = (uint8_t)messages[turn][i];
+        d += message_len;
     }
-    out[o++]=0xb8u; cooperative_put_u32(out,&o,NOVA_SYSCALL_EXIT);
-    out[o++]=0xbfu; cooperative_put_u32(out,&o,NOVA_USER_TEST_EXIT_STATUS);
-    out[o++]=0xcdu; out[o++]=0x80u; out[o++]=0x0fu; out[o++]=0x0bu;
-    return o==code_size?code_size+data_size:0u;
+
+    if (task == 0u) {
+        /* Task A deliberately faults after yielding once; B must keep running. */
+        out[o++] = 0x0fu; out[o++] = 0x0bu; /* UD2 */
+    } else {
+        out[o++] = 0xb8u; cooperative_put_u32(out, &o, NOVA_SYSCALL_EXIT);
+        out[o++] = 0xbfu; cooperative_put_u32(out, &o, NOVA_USER_TEST_EXIT_STATUS);
+        out[o++] = 0xcdu; out[o++] = 0x80u;
+        out[o++] = 0x0fu; out[o++] = 0x0bu;
+    }
+    return o == code_size ? code_size + data_size : 0u;
 }
 static void cooperative_halt(void){for(;;)__asm__ volatile("cli; hlt");}
 static int cooperative_switch_to(uint32_t i) {
@@ -600,9 +617,15 @@ static struct nova_interrupt_frame *cooperative_finish_current(
         ++cooperative_yield_count[cooperative_active_index];
     } else {
         if(!nova_task_context_mark_terminal_at(current,frame_address,terminal)) cooperative_halt();
-        if(terminal==NOVA_PROCESS_EXITED) {
-            cooperative_exit_status[cooperative_active_index]=status; ++cooperative_exit_count;
-        } else if(terminal==NOVA_PROCESS_FAULTED) ++cooperative_fault_count;
+        cooperative_exit_status[cooperative_active_index] = status;
+        if (terminal == NOVA_PROCESS_EXITED) {
+            ++cooperative_exit_count;
+        } else if (terminal == NOVA_PROCESS_FAULTED) {
+            ++cooperative_fault_count;
+            if (cooperative_active_index == 0u &&
+                status == NOVA_USER_TEST_FAULT_STATUS)
+                nova_serial_write("NOVA TASK A FAULT CONTAINED; SELECTING PEER\n");
+        }
     }
     struct nova_task_context *next=NULL;
     if(!nova_task_context_schedule_next(cooperative_contexts,NOVA_COOPERATIVE_TASK_COUNT,
@@ -755,16 +778,22 @@ static int run_cooperative_two_task_test(uint64_t hhdm_offset) {
     nova_task_context_enter_frame(first->saved_frame);
     cooperative_test_active=0u; cooperative_active_index=UINT32_MAX;
     active_user_space=(struct nova_vmm_address_space){0};
-    int passed=cooperative_exit_count==NOVA_COOPERATIVE_TASK_COUNT&&cooperative_fault_count==0u;
-    for(uint32_t i=0;i<NOVA_COOPERATIVE_TASK_COUNT;++i) {
-        if(cooperative_contexts[i].state!=NOVA_PROCESS_EXITED||
-           cooperative_write_count[i]!=NOVA_COOPERATIVE_TURN_COUNT||
-           cooperative_yield_count[i]!=NOVA_COOPERATIVE_TURN_COUNT||
-           cooperative_exit_status[i]!=NOVA_USER_TEST_EXIT_STATUS) passed=0;
-    }
+    int passed = cooperative_exit_count == 1u && cooperative_fault_count == 1u;
+    if (cooperative_contexts[0].state != NOVA_PROCESS_FAULTED ||
+        cooperative_write_count[0] != 1u ||
+        cooperative_yield_count[0] != 1u ||
+        cooperative_exit_status[0] != NOVA_USER_TEST_FAULT_STATUS)
+        passed = 0;
+    if (cooperative_contexts[1].state != NOVA_PROCESS_EXITED ||
+        cooperative_write_count[1] != NOVA_COOPERATIVE_TURN_COUNT ||
+        cooperative_yield_count[1] != NOVA_COOPERATIVE_TURN_COUNT ||
+        cooperative_exit_status[1] != NOVA_USER_TEST_EXIT_STATUS)
+        passed = 0;
     cooperative_release_resources();
-    if(passed) nova_serial_write("NOVA COOPERATIVE SCHEDULER: two tasks alternated six yields, switched CR3 and TSS.RSP0, and exited cleanly.\n");
-    else nova_serial_write("NOVA COOPERATIVE SCHEDULER: two-task verification failed.\n");
+    if (passed)
+        nova_serial_write("NOVA COOPERATIVE SCHEDULER: contained one Ring-3 fault, resumed its peer, and reclaimed all task resources.\n");
+    else
+        nova_serial_write("NOVA COOPERATIVE SCHEDULER: task fault-isolation verification failed.\n");
     if((saved_flags&(1u<<9))!=0u)__asm__ volatile("sti":::"memory");
     return passed;
 }

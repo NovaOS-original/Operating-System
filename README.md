@@ -19,7 +19,7 @@ The APIC timer is a local timer source. The keyboard is the first device interru
 
 ## Task-context contract
 
-The x86_64 saved-frame layout, host-tested validation rules, initial Ring-3 frame constructor and cooperative scheduler handoff are documented in [docs/TASK-CONTEXT.md](docs/TASK-CONTEXT.md). The scheduler milestone adds a bounded round-robin selector, a voluntary yield syscall, per-task guarded kernel stacks, per-task address spaces, CR3/TSS.RSP0 switching on one CPU, and deterministic two-task BIOS/UEFI QEMU tests. The scheduler is cooperative, not preemptive or SMP.
+The x86_64 saved-frame layout, host-tested validation rules, initial Ring-3 frame constructor and cooperative scheduler handoff are documented in [docs/TASK-CONTEXT.md](docs/TASK-CONTEXT.md). The scheduler milestone adds a bounded round-robin selector, a voluntary yield syscall, per-task guarded kernel stacks, per-task address spaces, CR3/TSS.RSP0 switching on one CPU, and deterministic two-task BIOS/UEFI QEMU tests. The scheduler is cooperative, not preemptive or SMP. The QEMU regression also injects a controlled Ring-3 `#UD` in task A, verifies that A becomes FAULTED, and proves task B resumes, finishes its remaining work and exits before the test reclaims both tasks' resources. This is a narrow fault-containment test, not production-grade isolation or proof that every user exception is contained.
 
 ## Build
 

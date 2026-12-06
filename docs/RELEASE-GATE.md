@@ -52,6 +52,7 @@ Oracle VirtualBox is an acceptance environment, not a substitute for implementin
 - [x] Bounded copy-from/to-user helpers for registered managed frames; full-range preflight, writable checks and cross-page/rejection tests run in QEMU.
 - [x] Bounded 16-slot generation-checked process lifecycle with CREATED/READY/RUNNING/EXITED/FAULTED transitions; each sequential ring-3 smoke task is terminalized and its record released, with host tests for invalid transitions, capacity and stale generations.
 - [x] Non-blocking ring-3 stdin read from the PS/2 keyboard queue; validate writable managed user buffers and verify QMP-injected input is copied into and echoed from the user buffer.
+- [x] Narrow single-CPU cooperative Ring-3 two-task regression: task A's deliberate `#UD` is recorded as FAULTED, task B resumes and exits, and both tasks' resources are reclaimed; BIOS/UEFI QEMU checks enforce the output order.
 - [ ] General ring-3 runtime and syscall ABI, arbitrary validated user-copy policy beyond managed frames, containment for all user exceptions, scheduler, concurrent multiple processes/threads and complete process isolation.
 - [ ] Init/service manager, user accounts, login/session handling and persistent configuration.
 
